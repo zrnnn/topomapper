@@ -1,4 +1,5 @@
-import {readBounded,downloadDetail} from './data-budget.js';
+import {readBounded,downloadDetail,mapFailure} from './data-budget.js';
+import {areaPlan,focusArea} from './area-plan.js';
 import {cachedBytes,cacheBytes} from './data-cache.js';
 import {mapProjection} from './map-parser.js';
 import {buildingHeight,parseBuildings} from './buildings.js';
@@ -16,8 +17,7 @@ const JSON_CHUNK=0x4e4f534a, BIN_CHUNK=0x004e4942;
 
 export function landmarkQuery({sw,ne}){
   const bbox=[sw.lat,sw.lng,ne.lat,ne.lng].join(',');
-  const filters=['["building"]','["historic"]','["wikidata"]','["tourism"~"^(artwork|attraction)$"]','["man_made"~"^(tower|obelisk|lighthouse)$"]'];
-  return `[out:json][timeout:6];(${filters.map(filter=>`nwr["3dmr"]${filter}(${bbox});`).join('')});out geom 25;`;
+  return `[out:json][maxsize:33554432][timeout:18];nwr["3dmr"](${bbox});out geom 25;`;
 }
 
 // Parse only the geometry in a self-contained GLB. Texture data can dominate
@@ -137,17 +137,32 @@ function positionedModel(element,mesh,state){
 
 export async function loadLandmarkModels(state,{lookup,getEngine,signal,budget,progress=()=>{},fetchImpl=fetch}){
   progress('Checking OpenStreetMap for linked landmark models');
-  const lookupTimeout=AbortSignal.timeout(5000);
+  const lookupTimeout=AbortSignal.timeout(50000);
+  const searchSignal=AbortSignal.any([signal,lookupTimeout]);
+  const wide=areaPlan(state.renderBbox).km2>64;
+  const check=(bounds,signal,retryTransient)=>lookup(landmarkQuery(bounds),signal,progress,
+    {maxBytes:512*1024,timeoutMs:22000,firstResponseMs:8500,retryTransient});
   let result;
+  let limited=false;
   try{
-    result=await lookup(landmarkQuery(state.renderBbox),AbortSignal.any([signal,lookupTimeout]),progress,{maxBytes:256*1024,firstResponseMs:1800});
+    const firstSignal=wide?AbortSignal.any([searchSignal,AbortSignal.timeout(34000)]):searchSignal;
+    try{
+      result=await check(state.renderBbox,firstSignal,true);
+    }catch(error){
+      const providerLimit=['size','timeout'].includes(mapFailure(error))||/HTTP 50[234]|no response from provider/i.test(error.message);
+      if(!wide||searchSignal.aborted||!(firstSignal.aborted||providerLimit))throw error;
+      progress('The whole-area landmark lookup hit a limit. Checking the city center.');
+      result=await check(focusArea(state.renderBbox,64),searchSignal,false);
+      limited=true;
+    }
   }catch(error){
     if(lookupTimeout.aborted)throw new Error('OpenStreetMap did not respond before the landmark lookup timed out');
     throw error;
   }
   const elements=result.elements.filter(el=>/^[1-9]\d{0,8}$/.test(el.tags?.['3dmr']??''));
   const assets=new Map(),models=[],warnings=[];
-  let attempts=0;
+  if(limited)warnings.push('A provider limit restricted landmark lookup to the city center');
+  let attempts=0,retryable=limited;
   for(const element of elements.slice(0,MAX_ASSETS*2)){
     if(signal.aborted||models.length===MAX_ASSETS)break;
     attempts++;
@@ -160,9 +175,12 @@ export async function loadLandmarkModels(state,{lookup,getEngine,signal,budget,p
         let bytes=await cachedBytes(key);
         if(!bytes){
           if(budget.bytes>=budget.maxBytes)throw new Error('Landmark download budget reached');
-          const transfer=AbortSignal.any([signal,AbortSignal.timeout(5500)]);
+          const transfer=AbortSignal.any([signal,AbortSignal.timeout(12000)]);
           const response=await fetchImpl(url,{signal:transfer,credentials:'omit',redirect:'error'});
-          if(!response.ok)throw new Error(`3D Model Repository returned HTTP ${response.status}`);
+          if(!response.ok){
+            retryable ||= [429,502,503,504].includes(response.status);
+            throw new Error(`3D Model Repository returned HTTP ${response.status}`);
+          }
           bytes=await readBounded(response,{maxBytes:MAX_ASSET_BYTES,budget,signal:transfer,onProgress:p=>progress(downloadDetail(url,p))});
           const mesh=await decodeLandmarkMesh(bytes,getEngine);
           assets.set(id,mesh);
@@ -175,8 +193,11 @@ export async function loadLandmarkModels(state,{lookup,getEngine,signal,budget,p
       const duplicate=models.some(existing=>existing.assetId===id &&
         Math.abs(footprintBounds(existing).minX-position.minX)<1 && Math.abs(footprintBounds(existing).minY-position.minY)<1);
       if(!duplicate)models.push({...model,assetId:id,name,credit:`${name} (${REPOSITORY}/model/${id}, adapted for printing)`});
-    }catch(error){warnings.push(`${name}: ${error.message}`);}
+    }catch(error){
+      retryable ||= ['AbortError','TimeoutError','TypeError'].includes(error.name);
+      warnings.push(`${name}: ${error.message}`);
+    }
   }
   if(elements.length>attempts)warnings.push(`Checked ${attempts} of ${elements.length} linked landmarks within the detail budget`);
-  return {models,warnings};
+  return {models,warnings,retryable:retryable||signal.aborted};
 }

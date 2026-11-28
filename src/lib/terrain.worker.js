@@ -1,3 +1,4 @@
+import {mapChanges} from './map-transfer.js';
 import {loadTerrain} from './terrain.js';
 import {packPrintableMeshes,unpackPrintableMeshes} from './mesh-transfer.js';
 import manifoldWasm from 'manifold-3d/manifold.wasm?url';
@@ -12,11 +13,25 @@ self.onmessage=async({data:{type,payload}})=>{
     if(type==='terrain') result=await loadTerrain(payload,{rows:payload.rows??160,cols:payload.cols??160,progress:progress=>self.postMessage({progress})});
     else if(type==='map') {
       const {loadMapLayers}=await import('./map-pipeline.js');
-      result=await loadMapLayers(payload.state,{...payload.options,progress:progress=>self.postMessage({progress}),
+      let lastData=payload.options?.previous?.data;
+      const sendProgress=({snapshot,...progress})=>{
+        if(snapshot){
+          progress.mapPatch=mapChanges(lastData,snapshot);
+          lastData=snapshot.data;
+        }
+        self.postMessage({progress});
+      };
+      result=await loadMapLayers(payload.state,{...payload.options,progress:sendProgress,
+        exactBuildingLoader:async (state,buildings,options)=>{
+          const {loadExactCityBuildings}=await import('./osm-building-detail.js');
+          return loadExactCityBuildings(state,buildings,options);
+        },
         landmarkLoader:async (state,options)=>{
           const {loadLandmarkModels}=await import('./landmark-models.js');
           return loadLandmarkModels(state,{...options,getEngine});
         }});
+      self.postMessage({mapPatch:mapChanges(lastData,result)});
+      return;
     } else if(type==='model-preview') {
       const [engine,{buildQuickModel}]=await Promise.all([getEngine(),import('./quick-model.js')]);
       result=buildQuickModel(engine,payload.state,payload.settings);

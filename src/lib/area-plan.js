@@ -20,9 +20,27 @@ export function areaPlan(bounds) {
   return {km2,large:km2>25,sections:km2>400?16:km2>25?4:1};
 }
 export function splitArea(bounds,sections) {
-  const side=Math.sqrt(sections),result=[];
-  for(let y=0;y<side;y++)for(let x=0;x<side;x++)result.push({sw:{lat:bounds.sw.lat+(bounds.ne.lat-bounds.sw.lat)*y/side,lng:bounds.sw.lng+(bounds.ne.lng-bounds.sw.lng)*x/side},ne:{lat:bounds.sw.lat+(bounds.ne.lat-bounds.sw.lat)*(y+1)/side,lng:bounds.sw.lng+(bounds.ne.lng-bounds.sw.lng)*(x+1)/side}});
+  return splitGrid(bounds,Math.sqrt(sections),Math.sqrt(sections));
+}
+
+export function splitGrid({sw,ne},rows,cols) {
+  const edge=(low,high,i,count)=>i===count?high:low+(high-low)*i/count;
+  const result=[];
+  for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
+    result.push({
+      sw:{lat:edge(sw.lat,ne.lat,y,rows),lng:edge(sw.lng,ne.lng,x,cols)},
+      ne:{lat:edge(sw.lat,ne.lat,y+1,rows),lng:edge(sw.lng,ne.lng,x+1,cols)}
+    });
+  }
   return result;
+}
+
+export function focusArea(bounds,maxKm2){
+  const {sw,ne}=bounds;
+  const scale=Math.min(1,Math.sqrt(maxKm2/areaPlan(bounds).km2));
+  const latitude=(sw.lat+ne.lat)/2,longitude=(sw.lng+ne.lng)/2;
+  const halfHeight=(ne.lat-sw.lat)*scale/2,halfWidth=(ne.lng-sw.lng)*scale/2;
+  return {sw:{lat:latitude-halfHeight,lng:longitude-halfWidth},ne:{lat:latitude+halfHeight,lng:longitude+halfWidth}};
 }
 
 export function detailPlan(bounds,width=200,height=140,overview=false) {

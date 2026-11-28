@@ -115,3 +115,16 @@ test('A self-crossing city footprint is repaired into closed printable pieces',(
   assert.equal(meshes.length,2);
   for(const part of meshes)checkSolid(part.mesh);
 });
+
+test('A footprint that collapses at mesh precision leaves adjacent buildings printable',()=>{
+  const collapsed=[[[60,20],[60+.0000001,20],[60+.0000001,30],[60,30],[60,20]]];
+  const frame={wMm:100,hMm:100,renderBbox:{sw:{lat:49,lng:11},ne:{lat:49.1,lng:11.1}},
+    terrainData:{rows:2,cols:2,delta:0,h:[0,0,0,0]}};
+  const issues={repaired:0,skipped:0};
+  const healthy={id:'kept',height:buildingHeight({}),polygons:[[square,hole]]};
+  const meshes=buildBuildingMeshes(frame,[{id:'bad',height:buildingHeight({}),polygons:[collapsed]},healthy],{issues});
+  assert.equal(meshes.length,1);
+  assert.equal(meshes[0].record.id,healthy.id);
+  assert.deepEqual(issues,{repaired:0,skipped:1});
+  checkSolid(meshes[0].mesh);
+});

@@ -2,7 +2,14 @@
 
 Create printable 2D maps and 3D landscape models from places around the world, directly in your browser.
 
-[Open Topomapper](https://zrnnn.github.io/topomapper/) · [Release 0.6.0](https://github.com/zrnnn/topomapper/releases/tag/v0.6.0)
+[Open Topomapper](https://zrnnn.github.io/topomapper/) · [Release 0.6.1](https://github.com/zrnnn/topomapper/releases/tag/v0.6.1)
+
+## What changed in 0.6.1?
+
+- Retrying a missing layer keeps completed parks, water, roads and labels. The loader remembers which tiles still need work and switches mirrors when a provider repeatedly fails.
+- Large city maps load buildings across districts from the first batch. Circles and hexagons skip vector tiles outside the print. Long, narrow selections split along their length.
+- City models check original OpenStreetMap outlines and linked 3D landmarks. **Loading details** shows how many direct footprints, vector footprints and linked models were retained. **Retry OpenStreetMap details** can fill gaps when a provider recovers.
+- A malformed building footprint can be repaired or skipped individually. The preview reports repairs and omissions, and the other printable layers remain available for export.
 
 ## What changed in 0.6.0?
 
@@ -38,7 +45,7 @@ Create printable 2D maps and 3D landscape models from places around the world, d
 
 For whole cities, choose **Automatic**. Topomapper builds streets locally from road lines and buildings from footprints. Within the print-size and point limits it gives priority to tagged landmarks, buildings with mapped heights, and tall features in generalized tiles. Ordinary footprints use a tile height, a floor-count estimate, or your **Fallback height** setting. Source detail varies by city.
 
-For local areas up to **2 km²** at neighborhood scale, Automatic first requests detailed OpenStreetMap buildings. That request keeps at most **800 mapped features** and is capped at **1.5 MiB** and **6.5 seconds**. Larger selections up to **250 km²** request up to **300** landmarks and tall buildings, then use OpenStreetMap-derived vector tiles for the rest of the frame. When the local request reaches its limits, tiles fill the remaining coverage. Overlapping tile copies give way to the detailed footprints. Very large areas use tiled coverage within the existing point and download budgets.
+For local areas up to **2 km²** at neighborhood scale, Automatic first requests detailed OpenStreetMap buildings. That request checks up to **800 mapped features**, plus one to detect overflow, within **1.5 MiB**. A local 3D request has up to **35 seconds**. Larger frames combine vector coverage with targeted OpenStreetMap requests for prominent buildings, up to **2,500 km² in 3D** or **250 km² in 2D**. When the local request reaches its limits, tiles fill the remaining coverage. Overlapping tile copies give way to the detailed footprints. Very large areas use tiled coverage within the existing point and download budgets.
 
 For a landmark or city block up to **1 km²**, choose **3D print → Buildings**. Where contributors mapped ground-level building sections with individual heights, wings and towers can print at different heights. Roofs are reconstructed as flat tops. To use Overpass directly for every layer, choose **Area → Data provider options → Detailed OpenStreetMap**. In Automatic mode, New York City selections up to **0.5 km²** can also use official city roof heights for closely matching footprints. [NYC building footprints](https://data.cityofnewyork.us/d/5zhs-2jue)
 
@@ -50,7 +57,7 @@ Public regional mirrors now serve eligible European and North American frames. U
 
 To make a city model, select your frame, choose **3D printing** and turn on **Buildings**. Use **Automatic** as the map detail source. City maps use simplified mapped footprints at print scale, with a current default minimum of 0.25 mm² and a limit of 2,500 footprints. Courtyards stay with their buildings. Heights from generalized tiles are approximate.
 
-Topomapper loads building tiles in batches of up to 32. If a budget or service interruption pauses loading, choose **Retry missing building tiles** to resume or **Export** to use the available coverage. The source summary shows how much of the frame has been covered. Frames beyond the 256-tile footprint plan fall back to mapped urban blocks.
+Topomapper loads building tiles in batches of up to 32. Each city batch samples across the frame so an interrupted load can still show buildings in multiple districts. If a budget or service interruption pauses loading, choose **Retry missing building tiles** to resume or **Export** to use the available coverage. The source summary shows how much of the frame has been covered. Frames beyond the 256-tile footprint plan fall back to mapped urban blocks.
 
 ## What changed in 0.3.3?
 
@@ -66,7 +73,7 @@ From a 3D preview, open **Export**, choose **3MF**, **STL** or **OBJ**, then sel
 
 - Multicolor 3MF inlays follow the terrain and extend at most 1 mm below its surface. Thin bases retain a 0.2 mm ground-colored underside.
 - Automatic loading can switch from OpenFreeMap to VersaTiles or use lower-resolution tiles for larger selections. Long, narrow frames also adapt elevation detail to fit the tile budget.
-- Water, green areas and labels can recover separately after a combined request fails. **Retry map layers** reuses successful cached requests.
+- Water, green areas and labels can recover separately after a combined request fails. **Retry map layers** keeps completed layers and uses the missing tile list when it resumes the same vector coverage. Recovered lake and ocean polygons are joined along their shared tile edges where geometry permits.
 - Dense footprints, incomplete roads and malformed provider responses now have regression coverage.
 
 ## What changed in 0.3.0?
@@ -109,7 +116,7 @@ Use the switches for terrain, water, green areas, rivers, roads, smaller streets
 ### How city loading adapts
 
 - Small selections use individual footprints from zoom 14 tiles when the frame fits in 16 tiles. Buildings, roads and other requested features share those tile downloads.
-- Cities use up to 24 coarser overview tiles for water, green areas and the road network. Building footprints use the highest suitable source level within a **256-tile** plan, normally zoom 13 for a wide city. The app reads batches of 32 with up to three requests in flight. Exact geographic tile size varies with latitude.
+- Cities use up to 24 coarser overview tiles for water, green areas and the road network. Building footprints use the highest suitable source level within a **256-tile** plan, normally zoom 13 for a wide city. The app reads batches of 32 with up to three requests in flight. Circular and hexagonal frames skip vector tiles entirely outside the print. Detailed OpenStreetMap queries divide long, narrow selections along their long axis to reduce the number of requests. Exact geographic tile size varies with latitude.
 - Successful tiles are retained when a request fails. The independent VersaTiles mirror can provide the same tile, or four smaller child tiles if its buildings start at a higher zoom. **Retry missing building tiles** resumes the missing coverage.
 - Prints retain larger buildings and landmarks and can combine compact clusters of small footprints into blocks. Citywide 3D maps can also use mapped urban land-use areas to fill gaps. On wide 3D maps, local streets narrower than 0.4 mm at the final scale are skipped. Main streets stay visible with widths that reflect their road class.
 - The area and point budgets, tile download limits and overall operation deadlines protect the browser. If some coverage remains missing, export the available layers or retry. Expand **Loading details** to see what loaded.
@@ -117,6 +124,8 @@ Use the switches for terrain, water, green areas, rivers, roads, smaller streets
 [OpenMapTiles vector tile schema](https://openmaptiles.org/docs/schema/) · [VersaTiles tilesets](https://docs.versatiles.org/basics/tilesets.html)
 
 For a landmark or a small city block with individually mapped building parts, try **Area → Data provider options → Detailed OpenStreetMap · Overpass**. Large detailed requests are tiled before download, with smaller child requests for individual sections that exceed service limits. A custom HTTPS endpoint or personal API key can be selected here.
+
+In **Automatic**, a citywide 3D selection checks OpenStreetMap for prominent buildings and samples direct footprints across bounded sections while vector tiles load. The app also checks for original OSM building IDs in up to nine focused high-detail tiles. It accepts a direct outline once the ID and geometry match. Direct building lookups have a separate allowance so streets can still load if other downloads use their budget. Linked landmark models are looked up separately. **Loading details** lists direct footprints, vector footprints and linked models. If a provider fails, **Retry OpenStreetMap details** can upgrade the loaded buildings while keeping completed layers.
 
 Elevation targets about 0.33 mm sample spacing on neighborhood prints and 0.67 mm on cities. The source resolution and tile memory budget can lower the actual sample density. Vector maps retain finer outlines within print-size and geometry limits. The 3D mesh quality control changes the modeled surface resolution.
 
@@ -209,8 +218,11 @@ Loading panels show elevation, map layers and preview stages. Model generation a
 - **Elevation unavailable:** the app tries alternate elevation sources. To work without elevation, turn off **Terrain relief** when choosing layers and load the area again for a flat base.
 - **Map layers missing:** terrain and any successful earlier stages remain available. Use **Retry map layers** inside the preview to reload the same area. The app tries alternate services and smaller sections automatically, within the remaining shared area-generation deadline. Open **Export** to download the available layers or terrain alone. The warning lists selected layers with incomplete coverage.
 - **Provider quota or rate limit:** the app shows the returned HTTP status or a summary of the Overpass error, temporarily cools down that provider, and tries another. Wait and retry, reduce detail, or enter an HTTPS Overpass-compatible endpoint under **Area → Data provider options**.
+- **Provider access denied:** public providers work without an account. An optional keyed provider requires an API key issued by that provider. If its request returns HTTP 401 or 403, the app names the provider and continues with available public sources. For gateway errors or timeouts, retrying or using a smaller frame can recover detail.
+- **Map download budget reached:** the selection used its Topomapper download allowance. Select a smaller area or turn off **Smaller streets** if streets exceed their allowance.
 - **Selection too detailed:** increase the minimum building footprint, lower mesh quality, disable dense layers or choose a smaller area.
 - **Model/export failure:** follow the displayed action and inspect technical details. The previous successful result is preserved.
+- **Building geometry notice:** Topomapper repairs invalid footprints when possible and reports any footprint it skips. You can prepare and download the rest of the model.
 
 Generation can be cancelled. Export before closing or reloading: project save/restore is not implemented.
 

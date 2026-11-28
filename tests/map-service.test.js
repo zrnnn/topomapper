@@ -110,6 +110,29 @@ test('An upstream 502 pauses that mirror for the following stage and a healthy m
   assert.deepEqual(calls,[endpoints[0],endpoints[1],endpoints[1]]);
 });
 
+test('Priority detail retries a transient failure and reports a private-provider access denial safely',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const errors=[],messages=[],attempts=[];
+  const url='https://keyed-access.fixture/opaque-key',mirror='https://retry-priority.fixture';
+  const waiting=Promise.withResolvers();
+  const job=requestMapData('building query',{
+    endpoints:[url,mirror],retryTransient:true,onAccessDenied:host=>errors.push(host),
+    progress:message=>{messages.push(message);if(message.startsWith('Waiting'))waiting.resolve();},
+    fetchImpl:async endpoint=>{
+      attempts.push(endpoint);
+      if(endpoint===url)return new Response(null,{status:403});
+      if(attempts.length===2)throw new TypeError('Connection interrupted');
+      return new Response('{"elements":[]}');
+    }
+  });
+  await waiting.promise;
+  t.mock.timers.tick(1500);
+  assert.deepEqual((await job).elements,[]);
+  assert.deepEqual(attempts,[url,mirror,mirror]);
+  assert.deepEqual(errors,['keyed-access.fixture']);
+  assert.doesNotMatch(messages.join(' '),/opaque-key/);
+});
+
 test('HTML and malformed JSON never echo a private response or reach the cache',async()=>{
   for(const body of ['private-token gateway failure','null','{"elements":[null]}','{"elements":[{}]}','{"elements":[{"type":"way","id":"broken"}]}']){
     const endpoint='https://invalid-body.fixture';
@@ -130,4 +153,29 @@ test('An invalid response that consumes the remaining bytes prevents a mirror do
     fetchImpl:async url=>{calls.push(url);return new Response(body);}
   }),/budget/);
   assert.deepEqual(calls,['https://budget-first.fixture']);
+});
+
+test('A layer deadline keeps its timeout reason while waiting for a mirror response',async()=>{
+  const {mapFailure}=await import('../src/lib/data-budget.js');
+  const controller=new AbortController();
+  const started=Promise.withResolvers();
+  const pending=requestMapData('query',{signal:controller.signal,endpoints:['https://timeout.fixture'],fetchImpl:(_url,{signal})=>{
+    started.resolve();
+    return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+  }});
+  await started.promise;
+  controller.abort(new DOMException('Layer timed out','TimeoutError'));
+  await assert.rejects(pending,error=>error.name==='TimeoutError'&&mapFailure(error)==='timeout');
+});
+
+test('A silent mirror and a failed gateway do not turn one stalled geographic request into four',async()=>{
+  const endpoints=['https://silent-split.fixture','https://gateway-split.fixture'];
+  await assert.rejects(requestMapData('query',{endpoints,firstResponseMs:5,timeoutMs:25,
+    fetchImpl:async(url,{signal})=>{
+      if(url===endpoints[0])return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+      return new Response(null,{status:502});
+    }}),error=>error.code==='timeout'&&error.splitRecommended===false);
+  await assert.rejects(requestMapData('query',{endpoints:['https://query-split.fixture'],
+    fetchImpl:async()=>Response.json({remark:'query timed out',elements:[]})}),
+    error=>error.code==='timeout'&&error.splitRecommended===true);
 });

@@ -5,7 +5,9 @@ import {roadRecord,riverRecord} from './road-style.js';
 import {MAP_QUERY_TIMEOUT_SECONDS} from './map-service.js';
 import {areaPlan} from './area-plan.js';
 import {selectedLayers} from './layer-selection.js';
-    export const buildOverpassQuery = (state,bbox,buildingPerimeter,stage,{limit,landmarks=false}={}) => {
+const LARGE_BUILDING_TYPES='^(commercial|retail|industrial|warehouse|office|train_station|hangar|stadium|sports_hall|hospital|university|school|civic|public|transportation|church|cathedral|hotel|supermarket|parking)$';
+
+    export const buildOverpassQuery = (state,bbox,buildingPerimeter,stage,{limit,landmarks=false,buildingSample=false,largeBuildingTypes=false,mappedHeights=true}={}) => {
       const layers=selectedLayers(state);
       const parts=layers.buildings && state.outputMode==='3d' && !state.cityOverview &&
         areaPlan(state.renderBbox).km2<=1;
@@ -22,13 +24,20 @@ import {selectedLayers} from './layer-selection.js';
         statements.buildings=['way','relation'].map(type=>[
           `${type}["building"]["building"~"^(cathedral|castle|monument|stadium)$"](${bbox});`,
           `${type}["building"]["wikidata"](${bbox});`,
-          `${type}["building"]["height"](${bbox})(if:number(t["height"])>=30);`
+          `${type}["building"]["historic"]["historic"!="no"](${bbox});`,
+          mappedHeights?`${type}["building"]["height"](${bbox})(if:number(t["height"])>=30);`:''
         ].join('')).join('');
+      }
+      if(buildingSample){
+        const match=largeBuildingTypes?`["building"~"${LARGE_BUILDING_TYPES}"]`:'["building"]["building"!="no"]';
+        statements.buildings=`way${match}(${bbox})${buildingPerimeter>0?`(if:length()>=${buildingPerimeter})`:''};relation${match}(${bbox});`;
       }
       if(!layers.rivers)statements.rivers='';
       if(!layers.roads)statements.roads='';
       const requested=Array.isArray(stage)?stage:[stage];
-      return `[out:json][maxsize:67108864][timeout:${MAP_QUERY_TIMEOUT_SECONDS}];(${requested.map(name=>statements[name]||'').join('')});out geom${limit?` ${limit}`:''};`;
+      const timeout=buildingSample?14:MAP_QUERY_TIMEOUT_SECONDS;
+      const maxsize=buildingSample?33554432:67108864;
+      return `[out:json][maxsize:${maxsize}][timeout:${timeout}];(${requested.map(name=>statements[name]||'').join('')});out geom${limit?` ${limit}`:''};`;
     };
 
 

@@ -23,11 +23,20 @@ export function runWorker(type, payload, {signal,progress=()=>{},timeoutMs=18000
       `${work} timed out after ${Math.ceil(timeoutMs/1000)} seconds.${lastDetail?' Last activity: '+lastDetail:''}`,'TimeoutError'
     )),Math.max(1,timeoutMs));
     signal?.addEventListener('abort',abort,{once:true});
+    let lastMap=type==='map'?payload.options?.previous?.data:null;
+    function applyPatch({layers,status}){
+      lastMap={...lastMap,...layers};
+      return {data:lastMap,status};
+    }
     worker.onmessage=({data})=>{
       if(data.progress){
+        if(data.progress.mapPatch){
+          data.progress.snapshot=applyPatch(data.progress.mapPatch);
+          delete data.progress.mapPatch;
+        }
         lastDetail=typeof data.progress==='string'?data.progress:data.progress.detail||lastDetail;
         try{progress(data.progress);}catch(error){finish(error);}
-      }else finish(data.error?new Error(data.error):null,data.result);
+      }else finish(data.error?new Error(data.error):null,data.mapPatch?applyPatch(data.mapPatch):data.result);
     };
     worker.onerror=event=>finish(new Error(`${work} worker failed${event?.message?': '+event.message:'. The browser stopped the background task.'}`));
     worker.onmessageerror=()=>finish(new Error(`${work} returned data the browser could not read.`));

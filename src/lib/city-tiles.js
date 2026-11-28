@@ -20,7 +20,19 @@ const tileSources=[
     layers:{water_polygons:'water',ocean:'water',land:'green',water_lines:'rivers',streets:'roads',place_labels:'labels',mountain_peaks:'labels',buildings:'buildings'}}
 ];
 const resumeAt=new Map();
-export function vectorTilePlan(bounds,{maxTiles=16,maxZoom=12,width=200,height=width,native=false}={}){
+function intersectsFrame(x,y,n,west,east,north,south,width,height,shape){
+  const left=(x/n-west)/(east-west)*width-width/2;
+  const right=((x+1)/n-west)/(east-west)*width-width/2;
+  const top=(y/n-north)/(south-north)*height-height/2;
+  const bottom=((y+1)/n-north)/(south-north)*height-height/2;
+  if(left>=width/2||right<=-width/2||top>=height/2||bottom<=-height/2)return false;
+  const dx=Math.max(0,left,-right),dy=Math.max(0,top,-bottom),radius=width/2;
+  if(shape==='circle')return Math.hypot(dx,dy)<=radius;
+  if(shape==='hex')return dx<=radius*Math.sqrt(3)/2 && dy+dx/Math.sqrt(3)<=radius;
+  return true;
+}
+
+export function vectorTilePlan(bounds,{maxTiles=16,maxZoom=12,width=200,height=width,native=false,shape}={}){
   validateBounds(bounds);
   const west=(bounds.sw.lng+180)/360,east=(bounds.ne.lng+180)/360,north=latitudeY(bounds.ne.lat),south=latitudeY(bounds.sw.lat);
   let z=native?maxZoom:Math.min(maxZoom,Math.max(0,Math.ceil(Math.log2(Math.max(width/(east-west),height/(south-north))/(4096*MIN_DETAIL_MM)))+2));
@@ -28,10 +40,16 @@ export function vectorTilePlan(bounds,{maxTiles=16,maxZoom=12,width=200,height=w
     const n=2**z;
     const x0=Math.floor(west*n),x1=Math.min(n-1,Math.ceil(east*n)-1);
     const y0=Math.floor(north*n),y1=Math.min(n-1,Math.ceil(south*n)-1);
-    if((x1-x0+1)*(y1-y0+1)<=maxTiles || z===0){
+    const shaped=shape==='circle'||shape==='hex';
+    // Avoid enumerating a continental high-zoom grid just to reject it.
+    const count=(x1-x0+1)*(y1-y0+1);
+    if(count<=maxTiles*(shaped?4:1) || z===0){
       const tiles=[];
-      for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++)tiles.push({x,y,z});
-      return {z,tiles};
+      for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
+        if(shaped&&!intersectsFrame(x,y,n,west,east,north,south,width,height,shape))continue;
+        tiles.push({x,y,z});
+      }
+      if(tiles.length<=maxTiles || z===0)return {z,tiles};
     }
     z--;
   }
@@ -40,8 +58,8 @@ async function getBytes(url,{signal,budget,maxBytes=4*1024*1024,fetchImpl=fetch,
   const host=new URL(url).hostname;
   const key='vector-v2:'+url;
   const hit=await cachedBytes(key);
-  if(hit){progress(`Using cached data from ${host}`);return {bytes:hit};}
   signal?.throwIfAborted();
+  if(hit){progress(`Using cached data from ${host}`);return {bytes:hit};}
   if(budget && budget.bytes>=budget.maxBytes)throw new DataLimitError('Map download budget reached');
   if(Date.now()<resumeAt.get(host))throw new Error('HTTP 429 rate limit cooldown');
   progress(`Connecting to ${new URL(url).hostname}…`);
@@ -99,12 +117,31 @@ export function stitchTileWater(records){
   }catch{return records;}
 }
 
+// A partial city download should represent the whole city. Visit each
+// district once before returning for the next tile in the same district.
+function spreadCityBatches(tiles){
+  if(tiles.length<=CITY_BATCH)return tiles;
+  const xs=tiles.map(t=>t.x),ys=tiles.map(t=>t.y);
+  const left=Math.min(...xs),top=Math.min(...ys);
+  const width=Math.max(...xs)-left+1,height=Math.max(...ys)-top+1;
+  const districts=Array.from({length:16},()=>[]);
+  for(const tile of tiles){
+    const col=Math.floor((tile.x-left)*4/width),row=Math.floor((tile.y-top)*4/height);
+    districts[row*4+col].push(tile);
+  }
+  const result=[];
+  for(let i=0;result.length<tiles.length;i++){
+    for(const district of districts)if(i<district.length)result.push(district[i]);
+  }
+  return result;
+}
+
 export function adaptiveCityPlan(state,metadata,source,neighborhood,cityBuildings){
   const bounds=state.renderBbox,highest=Math.min(14,metadata.maxzoom??14);
   const detail=printDetail(state);
-  const options={width:state.wMm,height:state.hMm};
+  const options={width:state.wMm,height:state.hMm,shape:state.shape};
   if(neighborhood && highest>=14){
-    const plan=vectorTilePlan(bounds,{maxZoom:14,native:true});
+    const plan=vectorTilePlan(bounds,{...options,maxZoom:14,native:true});
     if(plan.z===14)return plan;
   }
   if(cityBuildings){
@@ -112,8 +149,8 @@ export function adaptiveCityPlan(state,metadata,source,neighborhood,cityBuilding
     const minimum=Math.max(13,layer?.minzoom??14);
     if(minimum<=highest){
       const zoom=detail.generalized?minimum:highest;
-      const plan=vectorTilePlan(bounds,{maxZoom:zoom,native:true,maxTiles:CITY_TILE_LIMIT});
-      if(plan.z>=minimum)return plan;
+      const plan=vectorTilePlan(bounds,{...options,maxZoom:zoom,native:true,maxTiles:CITY_TILE_LIMIT});
+      if(plan.z>=minimum)return {...plan,tiles:spreadCityBatches(plan.tiles)};
     }
     return {...vectorTilePlan(bounds,{...options,maxZoom:Math.min(12,highest),maxTiles:48,native:true}),blocksOnly:true};
   }
@@ -122,7 +159,7 @@ export function adaptiveCityPlan(state,metadata,source,neighborhood,cityBuilding
 
 export async function loadCityTiles(state,{
   signal,budget,progress=()=>{},fetchImpl=fetch,stallMs=6500,
-  neighborhood=false,cityBuildings=false,onTileProgress=()=>{},continuation=null,urbanFallback=false
+  neighborhood=false,cityBuildings=false,onTileProgress=()=>{},continuation=null,urbanFallback=false,targetTiles,sourceHealth=new Map(),retryIndices
 }={}){
   const sources=new Map(), failures=new Set(), used=new Set();
   function getSource(source){
@@ -154,22 +191,22 @@ export async function loadCityTiles(state,{
     }
   }
   if(!primary)throw new Error([...failures].join(' · '));
-  const plan=adaptiveCityPlan(state,meta,primary,neighborhood,cityBuildings);
+  const plan=targetTiles?{z:14,tiles:targetTiles}:adaptiveCityPlan(state,meta,primary,neighborhood,cityBuildings);
   const blocksOnly=!!plan.blocksOnly;
   if(blocksOnly && state.outputMode==='2d')throw new Error('This selection exceeds the footprint tile limit. Choose a smaller area for 2D buildings.');
-  const signature=plan.tiles[0]&&[tileKey(plan.tiles[0]),tileKey(plan.tiles.at(-1)),blocksOnly].join(':');
+  const signature=[blocksOnly,...plan.tiles.map(tileKey)].join(':');
   const samePlan=continuation?.signature===signature;
   const start=samePlan?continuation.done:0;
   const next=samePlan?continuation.next:0;
   const retrying=samePlan&&next>=plan.tiles.length;
   const limit=cityBuildings?CITY_BATCH:plan.tiles.length;
-  const indices=retrying?continuation.missing:plan.tiles.slice(next,next+limit).map((_,i)=>next+i);
-  const missed=retrying?[]:samePlan?[...continuation.missing]:[];
+  const indices=retrying?(retryIndices??continuation.missing).slice(0,limit):plan.tiles.slice(next,next+limit).map((_,i)=>next+i);
+  const missed=retrying?continuation.missing.filter(index=>!indices.includes(index)):samePlan?[...continuation.missing]:[];
   const started=performance.now();
   const elapsed=samePlan&&!retrying?(continuation.elapsed??0):0;
   let expansions=samePlan&&!retrying?(continuation.expansions??0):0;
   const initialDone=retrying?0:start;
-  let cursor=0,done=0,settled=0,omittedPolygons=0,footprints=[];
+  let cursor=0,done=0,settled=0,omittedPolygons=0;
   const tiles=new Array(indices.length);
   const positions=indices.map(i=>plan.tiles[i]);
   const pointsPerTile=Math.floor(MAP_DETAIL_MULTIPLIER*Math.max(1200,140000/plan.tiles.length));
@@ -190,9 +227,13 @@ export async function loadCityTiles(state,{
     void payload.save?.();
     return decoded;
   }
+  const {sw,ne}=state.renderBbox;
+  const west=(sw.lng+180)/360,east=(ne.lng+180)/360,north=latitudeY(ne.lat),south=latitudeY(sw.lat);
   async function fetchTile(tile,index){
     const errors=[];
-    for(const source of [primary,...tileSources.filter(s=>s!==primary)]){
+    const paused=source=>(sourceHealth.get(source)?.until??0)>Date.now();
+    const order=[primary,...tileSources.filter(s=>s!==primary)].sort((a,b)=>Number(paused(a))-Number(paused(b)));
+    for(const source of order){
       signal?.throwIfAborted();
       try{
         const {meta,template}=await getSource(source);
@@ -207,7 +248,9 @@ export async function loadCityTiles(state,{
           expansions++;
           const result=emptyTile();
           for(let dy=0;dy<2;dy++)for(let dx=0;dx<2;dx++){
-            const child=await readTile({x:tile.x*2+dx,y:tile.y*2+dy,z:tile.z+1},source,template,index);
+            const x=tile.x*2+dx,y=tile.y*2+dy,z=tile.z+1;
+            if(!intersectsFrame(x,y,2**z,west,east,north,south,state.wMm,state.hMm,state.shape))continue;
+            const child=await readTile({x,y,z},source,template,index);
             for(const key of Object.keys(result.data))result.data[key].push(...child.data[key]);
             result.urbanAreas.push(...child.urbanAreas);
             result.protectedParks.push(...child.protectedParks);
@@ -229,10 +272,15 @@ export async function loadCityTiles(state,{
             result=await readChildren();
           }
         }
+        sourceHealth.delete(source);
         used.add(source.name);
         return result;
       }catch(error){
         if(signal?.aborted)throw error;
+        if(/stalled|HTTP (502|503|504)|failed to fetch|fetch failed/i.test(error.message)){
+          const count=(sourceHealth.get(source)?.count??0)+1;
+          sourceHealth.set(source,{count,until:count>=2?Date.now()+30000:0});
+        }
         errors.push(source.name+': '+error.message);
       }
     }
@@ -248,9 +296,8 @@ export async function loadCityTiles(state,{
         decoded.data.buildings=[];
         const coverageAreas=records=>limitCityFootprints(
           prepareBuildingLod(records,{minArea:.25,tolerance:0,maxBuildings:120}).buildings,Math.min(pointsPerTile,3000));
-        tiles[i]={data:applyMapPointBudget(decoded.data,{maxPoints:pointsPerTile,fitOverlays:true}).data,
+        tiles[i]={buildings:limitCityFootprints(buildings,pointsPerTile,countPerTile),data:applyMapPointBudget(decoded.data,{maxPoints:pointsPerTile,fitOverlays:true}).data,
           urbanAreas:coverageAreas(decoded.urbanAreas),protectedParks:coverageAreas(decoded.protectedParks)};
-        footprints=limitCityFootprints(footprints.concat(limitCityFootprints(buildings,pointsPerTile,countPerTile)),60000*MAP_DETAIL_MULTIPLIER);
         omittedPolygons+=decoded.omittedPolygons;
         done++;
       }catch(error){
@@ -262,7 +309,7 @@ export async function loadCityTiles(state,{
   }));
   if(!done && !start)throw new Error([...failures].join(' · ')||'Map tile loading timed out');
   missed.push(...indices.slice(cursor));
-  const coverage={signature,start,done:start+done,total:plan.tiles.length,zoom:plan.z,
+  const coverage={signature,start,attempted:indices.length,done:start+done,total:plan.tiles.length,zoom:plan.z,
     next:retrying?next:next+indices.length,elapsed:elapsed+performance.now()-started,expansions,missing:missed.sort((a,b)=>a-b),blocksOnly};
   const data=emptyMapData(),urbanAreas=[],protectedParks=[];
   for(const item of tiles)if(item){
@@ -271,16 +318,16 @@ export async function loadCityTiles(state,{
     protectedParks.push(...item.protectedParks);
   }
   data.waterAreas=stitchTileWater(data.waterAreas);
-  data.buildings=footprints;
+  data.buildings=limitCityFootprints(tiles.flatMap(item=>item.buildings),60000*MAP_DETAIL_MULTIPLIER);
   return {data,urbanAreas,protectedParks,coverage,omittedPolygons,tiles:done,zoom:plan.z,blocksOnly,issues:[...failures].slice(0,3),
     source:([...used].join(' + ')||primary.name)+(blocksOnly?' · mapped urban areas':cityBuildings?' · city footprint tiles':neighborhood?' · detailed vector tiles':'')};
 }
-function tileBuilding(properties) {
+function tileBuilding(properties,osmRef) {
   const mapped=buildingHeight(properties);
   const render=buildingHeight({height:properties.render_height});
   const height=mapped.source!=='fallback'?mapped:render.source==='fallback'?mapped:
     {...render,estimated:true,source:'tile'};
-  return {name:String(properties.name||'Building'),landmark:isLandmark(properties),height,
+  return {name:String(properties.name||'Building'),landmark:isLandmark(properties),height,...(osmRef?{osmRef}:{}),
     hide3d:[true,1,'true'].includes(properties.hide_3d)};
 }
 export function decodeCityTile(bytes,{x,y,z},state,{neighborhood=false,cityBuildings=false,blocksOnly=false,urbanFallback=false,source=tileSources[0],
@@ -338,7 +385,12 @@ export function decodeCityTile(bytes,{x,y,z},state,{neighborhood=false,cityBuild
       }
       if(feature.type===3 && ['buildings','water','green'].includes(category)){
         const building=category==='buildings';
-        const attributes=building?tileBuilding(p):{};
+        // OpenFreeMap's Planetiler IDs end with 2 for ways and 3 for
+        // relations. The untyped IDs on merged features are ambiguous.
+        const featureId=feature.id;
+        const osmKind=z===14&&source===tileSources[0]&&Number.isSafeInteger(featureId)&&featureId>10
+          ?({2:'way',3:'relation'})[featureId%10]:null;
+        const attributes=building?tileBuilding(p,osmKind?`${osmKind}/${Math.floor(featureId/10)}`:null):{};
         const polygons=classifyRings(feature.loadGeometry()).map(rings=>rings.map(mapRing))
           .filter(polygon=>!building||footprintArea(polygon)>=minArea);
         const kept=cityBuildings?polygons.map(polygon=>[polygon]):[polygons];

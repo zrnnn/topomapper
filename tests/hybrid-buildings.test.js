@@ -6,6 +6,7 @@ import {parseMapStage,buildOverpassQuery,mapProjection,emptyMapData} from '../sr
 import {addNYCHeights,useNYCHeights} from '../src/lib/nyc-buildings.js';
 import {personalEndpoint,keyedProviders,regionalEndpoint} from '../src/lib/map-providers.js';
 import {loadMapLayers} from '../src/lib/map-pipeline.js';
+import {focusedBuildingTiles,loadExactCityBuildings} from '../src/lib/osm-building-detail.js';
 import polygonClipping from 'polygon-clipping';
 
 const state={wMm:200,hMm:140,shape:'rect',renderBbox:{sw:{lat:40.7474,lng:-73.9865},ne:{lat:40.7489,lng:-73.9848}},
@@ -104,7 +105,59 @@ test('City footprints load alongside detailed buildings and either source can su
   })});
   assert.deepEqual(resumed.status.completed,['buildings']);
   assert.deepEqual(resumed.data.buildings.map(b=>b.id),['way/6','other tile']);
-  assert.match(resumed.status.source,/OpenStreetMap.*Vector test tiles/);
+  assert.match(resumed.status.source,/OpenStreetMap/);
+  assert.match(resumed.status.source,/Vector test tiles/);
+});
+
+test('A Berlin-sized model searches real buildings and upgrades the same tiles after a provider outage',async()=>{
+  const frame={...state,cityOverview:true,renderBbox:{sw:{lat:52.34,lng:13.09},ne:{lat:52.68,lng:13.76}}};
+  const osm={...feature(855,{building:'stadium',height:'32'}),geometry:rect(13.36,52.5,.0009,.0009).map(([lon,lat])=>({lon,lat}))};
+  const tile=b('retained vector',5),firstQueries=[];
+  const first=await loadMapLayers(frame,{
+    endpoints:['https://configured-buildings.fixture/opaque-key'],
+    cityLoader:async()=>({data:{...emptyMapData(),buildings:[tile]},tiles:1,source:'Fixture tiles'}),
+    request:async(query,options)=>{
+      firstQueries.push(query);
+      options.onAccessDenied('configured-buildings.fixture');
+      throw Error('Overpass HTTP 502');
+    }
+  });
+  assert.deepEqual(first.status.completed,['buildings']);
+  assert.equal(first.data.buildings[0].id,tile.id);
+  assert.equal(first.status.retryBuildingDetails,true);
+  assert.deepEqual(first.status.accessDenied,['configured-buildings.fixture']);
+  assert.equal(firstQueries.filter(query=>query.endsWith('out geom 140;')).length,5);
+  assert.ok(firstQueries.filter(query=>query.endsWith('out geom 140;')).every(query=>/if:length\(\)>=\d+/.test(query)));
+  assert.match(firstQueries.find(query=>query.endsWith('out geom 301;')),/wikidata/);
+  assert.doesNotMatch(first.status.buildingDetailNotice,/opaque-key/);
+  const result=await loadMapLayers(frame,{previous:first,
+    request:async query=>({elements:query.endsWith('out geom 301;')?[osm]:[]}),
+    cityLoader:async()=>assert.fail('An upgrade should reuse the completed vector footprints')});
+  assert.equal(result.status.retryBuildingDetails,false);
+  assert.equal(result.status.buildingDetailNotice,null);
+  assert.deepEqual(result.data.buildings.map(record=>[record.id,record.detailSource]),[['way/855','osm'],[tile.id,undefined]]);
+});
+
+test('Focused city tiles verify direct OSM geometry by identity and overlap',async()=>{
+  const osm=feature(571,{building:'yes',height:'26'});
+  const candidate={id:'tile/ref',osmRef:'way/571',polygons:[[osm.geometry.map(({lat,lon})=>mapProjection(state)(lat,lon))]]};
+  const forged={...candidate,id:'tile/unmatched',osmRef:'way/572'};
+  const far={...feature(572,{building:'yes'}),geometry:rect(-73.9849,40.7486,.0001,.0001).map(([lon,lat])=>({lon,lat}))};
+  const targets=focusedBuildingTiles(state,[candidate,forged]);
+  assert.equal(targets.length,1);
+  assert.equal(targets[0].z,14);
+  const result=await loadExactCityBuildings(state,[candidate,forged],{
+    signal:new AbortController().signal,budget:{bytes:0,maxBytes:1024},
+    loadTiles:async(_state,{targetTiles})=>{
+      assert.deepEqual(targetTiles,targets);
+      return {data:{buildings:[candidate,forged]}};
+    },
+    lookup:async query=>{
+      assert.match(query,/way\(id:571,572\)/);
+      return {elements:[osm,far]};
+    }
+  });
+  assert.deepEqual(result.footprints.map(record=>[record.id,record.detailSource,record.height.metres]),[['way/571','osm',26]]);
 });
 
 test('Regional routing checks the entire frame and each global key stays on its selected host',()=>{

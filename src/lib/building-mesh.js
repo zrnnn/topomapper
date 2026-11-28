@@ -5,26 +5,91 @@ import {printDetail} from './print-detail.js';
 
 class TriangulationError extends Error {}
 
+const samePoint=(a,b)=>a[0]===b[0]&&a[1]===b[1];
+
+function openRing(ring){
+  const points=[];
+  for(const [rawX,rawY] of ring){
+    if(!Number.isFinite(rawX)||!Number.isFinite(rawY))throw new TriangulationError('Non-finite footprint coordinate.');
+    // Round at the precision used to create printable solids.
+    const point=[Math.fround(rawX),Math.fround(rawY)];
+    if(!points.length||!samePoint(point,points.at(-1)))points.push(point);
+  }
+  if(points.length>1&&samePoint(points[0],points.at(-1)))points.pop();
+  return points;
+}
+
 export function extrudeBuilding(polygon, bottom, top) {
   if(!Number.isFinite(top)||!Number.isFinite(bottom)||top<=bottom) throw new Error('Invalid building height.');
-  const rings=polygon.map(ring=>ring.slice(0,-1).map(p=>p.map(n=>Number(n.toFixed(6)))));
+  const rings=polygon.map(openRing);
+  if(!rings.length||rings.some(ring=>ring.length<3))throw new TriangulationError('Footprint ring collapsed.');
   const data=flatten(rings), indices=earcut(data.vertices,data.holes,2);
-  if(!indices.length||deviation(data.vertices,data.holes,2,indices)>1e-6) throw new TriangulationError('A building footprint could not be triangulated. Choose a smaller area.');
+  const areaError=deviation(data.vertices,data.holes,2,indices);
+  if(!indices.length||!Number.isFinite(areaError)||areaError>1e-6)throw new TriangulationError('Footprint triangulation produced an incomplete surface.');
   const points=rings.flat(), n=points.length;
   const mesh={v:points.map(p=>[...p,bottom]).concat(points.map(p=>[...p,top])),t:[]};
   const edges=new Map();
   for(let i=0;i<indices.length;i+=3) {
     let [a,b,c]=indices.slice(i,i+3);
     const [p,q,r]=[points[a],points[b],points[c]];
-    if((q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0])<0) [b,c]=[c,b];
+    const signedArea=(q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]);
+    if(!signedArea)throw new TriangulationError('Footprint triangulation produced a flat triangle.');
+    if(signedArea<0) [b,c]=[c,b];
     mesh.t.push([a+n,b+n,c+n],[a,c,b]);
     for(const [u,v] of [[a,b],[b,c],[c,a]]) {
       const key=[Math.min(u,v),Math.max(u,v)].join(',');
-      const edge=edges.get(key)||{a:u,b:v,count:0};edge.count++;edges.set(key,edge);
+      const edge=edges.get(key);
+      if(!edge)edges.set(key,{a:u,b:v,interior:false});
+      else if(edge.interior||edge.a===u)throw new TriangulationError('Footprint triangulation produced an overlapping edge.');
+      else edge.interior=true;
     }
   }
-  for(const {a,b,count} of edges.values()) if(count===1) mesh.t.push([a+n,a,b],[a+n,b,b+n]);
+  const boundary=new Set();
+  for(const {a,b,interior} of edges.values())if(!interior){
+    const position=points[a].join(',');
+    if(boundary.has(position))throw new TriangulationError('Footprint boundary touches itself.');
+    boundary.add(position);
+    mesh.t.push([a+n,a,b],[a+n,b,b+n]);
+  }
   return mesh;
+}
+
+function repairFootprint(polygon,roof,engine){
+  let rings,repaired=[];
+  try{
+    rings=polygon.map(openRing);
+    if(rings[0]?.length<3)return [];
+    rings=rings.filter(ring=>ring.length>=3);
+    if(rings.length)repaired=polygonClipping.union(rings.map(ring=>ring.concat([ring[0]])));
+  }catch{ /* A second polygon engine can still recover the boundary. */ }
+  const pieces=[];
+  for(const polygon of repaired){
+    const top=roof(polygon);
+    try{pieces.push({mesh:extrudeBuilding(polygon,0,top),roof:top});}
+    catch(error){if(!(error instanceof TriangulationError))throw error;}
+  }
+  if((pieces.length&&pieces.length===repaired.length)||!engine||!rings?.length)return pieces;
+
+  // A touching ring can be valid after a different polygon fill and
+  // triangulation. Use the solid engine only for the failing footprints.
+  let section,simplified,solid;
+  try{
+    section=new engine.CrossSection(rings,'EvenOdd');
+    simplified=section.simplify(.001);
+    if(simplified.isEmpty())return pieces;
+    const top=roof(simplified.toPolygons().map(ring=>ring.concat([ring[0]])));
+    solid=simplified.extrude(top);
+    if(solid.status()!=='NoError'||solid.isEmpty())return pieces;
+    const {numProp,vertProperties,triVerts}=solid.getMesh();
+    const v=Array.from({length:vertProperties.length/numProp},(_,i)=>Array.from(vertProperties.subarray(i*numProp,i*numProp+3)));
+    const t=Array.from({length:triVerts.length/3},(_,i)=>Array.from(triVerts.subarray(i*3,i*3+3)));
+    return [{mesh:{v,t},roof:top}];
+  }catch(error){
+    if(/memory|allocation|abort/i.test(String(error)))throw error;
+    return pieces;
+  }finally{
+    solid?.delete();simplified?.delete();section?.delete();
+  }
 }
 
 export function buildBuildingMeshes(state, buildings, options = {}) {
@@ -37,6 +102,7 @@ export function buildBuildingMeshes(state, buildings, options = {}) {
   if(!(metresWide>0)) throw new Error('Generate the map again to establish building scale.');
   const mmPerMetre=state.wMm/metresWide;
   const meshes=[];
+  const issues=options.issues??{repaired:0,skipped:0};
   const {generalized}=printDetail(state);
   for(const building of buildings){
     if(building.landmarkModel){
@@ -44,7 +110,7 @@ export function buildBuildingMeshes(state, buildings, options = {}) {
       let ground=Infinity;
       for(const [x,y,z] of mesh.v){if(z<=1e-5)ground=Math.min(ground,surface.heightAt(x,y));}
       const base=Math.max(.2,ground-.25);
-      meshes.push({name:building.name,mesh:{v:mesh.v.map(([x,y,z])=>[x,y,base+z*scale]),t:mesh.t},landmark:building,credit});
+      meshes.push({record:building,mesh:{v:mesh.v.map(([x,y,z])=>[x,y,base+z*scale]),t:mesh.t},landmark:building,credit});
       continue;
     }
     for(const polygon of building.polygons){
@@ -61,18 +127,19 @@ export function buildBuildingMeshes(state, buildings, options = {}) {
             ground=Math.min(ground,surface.heightAt(a[0]+dx*j/steps,a[1]+dy*j/steps));
           }
         }
+        if(!Number.isFinite(ground))throw new TriangulationError('Footprint has no valid terrain contact.');
         return ground+height;
       };
       try{
-        meshes.push({name:building.name,mesh:extrudeBuilding(polygon,0,roof(polygon))});
+        const top=roof(polygon);
+        meshes.push({record:building,mesh:extrudeBuilding(polygon,0,top),roof:top});
       }catch(error){
         if(!(error instanceof TriangulationError))throw error;
-        // Clipping or simplification can leave a self-touching ring. Resolve
-        // its boundary before triangulating the same footprint a second time.
-        const snapped=polygon.map(ring=>ring.map(point=>point.map(n=>Number(n.toFixed(6)))));
-        const repaired=polygonClipping.union(snapped);
-        if(!repaired.length)throw error;
-        for(const piece of repaired)meshes.push({name:building.name,mesh:extrudeBuilding(piece,0,roof(piece))});
+        const pieces=repairFootprint(polygon,roof,options.engine);
+        if(pieces.length){
+          issues.repaired++;
+          for(const piece of pieces)meshes.push({record:building,...piece});
+        }else issues.skipped++;
       }
     }
   }

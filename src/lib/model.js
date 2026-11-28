@@ -81,10 +81,12 @@ export function modelInput(state, settings) {
     return geometry.clipPolylineToPolygon(path,shape).map(points=>({points,widthMm}));
   });
   const areas=records=>filterMinDimension(clipBuildings(scaleRecords(records,scale),shape),MIN_PRINT_WIDTH_MM);
-  const buildingLod=prepareBuildingLod(settings.buildings?clipBuildings(scaleRecords(state.osmData?.buildings?.filter(b=>!b.hide3d),scale),shape):[],{minArea:settings.minBuildingArea,minDimension:detail.minDimension,tolerance:detail.tolerance,maxBuildings:2500});
+  let clippedFootprintIssues=0;
+  const buildings=settings.buildings?clipBuildings(scaleRecords(state.osmData?.buildings?.filter(b=>!b.hide3d),scale),shape,()=>clippedFootprintIssues++):[];
+  const buildingLod=prepareBuildingLod(buildings,{minArea:settings.minBuildingArea,minDimension:detail.minDimension,tolerance:detail.tolerance,maxBuildings:2500});
   const roads=settings.roads?lines(state.osmData?.roadLines,'roads',settings.roadWidth):[];
   const urbanBlocks=buildingLod.buildings.filter(building=>building.detailSource==='urban').length;
-  return {state:scaled,buildings:separateBuildingParts(buildingLod.buildings,scaled.wMm,scaled.hMm),buildingStats:{...buildingLod.stats,urbanBlocks},narrowRoads,
+  return {state:scaled,buildings:separateBuildingParts(buildingLod.buildings,scaled.wMm,scaled.hMm),buildingStats:{...buildingLod.stats,urbanBlocks},clippedFootprintIssues,narrowRoads,
     water:settings.water?areas(state.osmData?.waterAreas):[],green:settings.green?areas(state.osmData?.greenAreas):[],
     roads,rivers:settings.rivers?lines(state.osmData?.waterLines,'rivers',settings.riverWidth):[]};
 }
@@ -210,6 +212,8 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
     const inlayFloor=z=>Math.max(BOTTOM_SKIN_MM,z-MATERIAL_INLAY_MM);
     const overlays = [];
     const landmarkCredits=new Set();
+    const footprintIssues={repaired:0,skipped:input.clippedFootprintIssues};
+    const printableBuildings=new Set();
     let landmarkCount=0,landmarkFallbacks=0;
     const drape=(section,rise)=>{
       let layer;
@@ -235,30 +239,35 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
     let buildingInlay,buildingBody,socketBand;
     if(settings.buildings) {
       progress({percent:62,detail:`Extruding ${input.buildings.length} building footprints`});
-      const buildingOptions=buildingMeshOptions(s,settings,terrainMesh.surface);
+      const buildingOptions={...buildingMeshOptions(s,settings,terrainMesh.surface),engine,issues:footprintIssues};
       const buildings=buildBuildingMeshes(s,input.buildings,buildingOptions);
       const buildingSolids = [];
       const started=performance.now();
-      for(const {mesh,landmark,credit} of buildings) {
-        let solid;
-        try{
-          solid=fromMesh(mesh);
-          if(solid.status()!=='NoError'||solid.isEmpty())throw new Error('A building mesh is invalid. Try a smaller area or turn buildings off.');
-        }catch(error){
-          if(!landmark)throw error;
-          landmarkFallbacks++;
-          for(const fallback of buildBuildingMeshes(s,[{...landmark,landmarkModel:null}],buildingOptions)){
-            const fallbackSolid=fromMesh(fallback.mesh);
-            if(fallbackSolid.status()==='NoError'&&!fallbackSolid.isEmpty())buildingSolids.push(fallbackSolid);
+      for(const {mesh,landmark,credit,record} of buildings) {
+        const solid=fromMesh(mesh);
+        if(solid.status()!=='NoError'||solid.isEmpty()){
+          if(landmark){
+            landmarkFallbacks++;
+            for(const fallback of buildBuildingMeshes(s,[{...landmark,landmarkModel:null}],buildingOptions)){
+              const fallbackSolid=fromMesh(fallback.mesh);
+              if(fallbackSolid.status()==='NoError'&&!fallbackSolid.isEmpty()){
+                buildingSolids.push(fallbackSolid);
+                printableBuildings.add(record);
+              }else footprintIssues.skipped++;
+            }
+          }else{
+            footprintIssues.skipped++;
           }
           continue;
         }
         if(credit){landmarkCredits.add(credit);landmarkCount++;}
         buildingSolids.push(solid);
+        printableBuildings.add(record);
         if(buildingSolids.length%100===0)progress({title:'Building solids',detail:`${buildingSolids.length}/${buildings.length} footprints converted`,
           ...batchProgress(buildingSolids.length,buildings.length,performance.now()-started)});
 
       }
+      counts.buildings=printableBuildings.size;
       if (buildingSolids.length) {
         progress({detail:'Joining building solids…'});
         const solid = keep(Manifold.union(buildingSolids));
@@ -346,7 +355,8 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
     }
     if(landmarkCredits.size)credits.push('3D Model Repository · '+[...landmarkCredits].join(' · '));
     const meshSpacing=Math.max(terrainMesh.surface.stepX,terrainMesh.surface.stepY);
-    const result={mesh,parts,credits:credits.filter(Boolean).join(' · '),landmarkCount,landmarkFallbacks,counts,buildingStats:input.buildingStats,narrowRoads:input.narrowRoads,width:s.wMm,height:s.hMm,reliefHeight,meshSpacing,triangles:mesh.t.length,volume,settings:{...settings},precisionWarning};
+    const result={mesh,parts,credits:credits.filter(Boolean).join(' · '),landmarkCount,landmarkFallbacks,counts,buildingStats:input.buildingStats,footprintIssues,
+      directBuildings:[...printableBuildings].filter(record=>record.detailSource==='osm').length,narrowRoads:input.narrowRoads,width:s.wMm,height:s.hMm,reliefHeight,meshSpacing,triangles:mesh.t.length,volume,settings:{...settings},precisionWarning};
     progress({percent:100,detail:`Ready · ${mesh.t.length.toLocaleString()} triangles`});
     return result;
   } finally { owned.reverse().forEach(object=>object.delete()); }

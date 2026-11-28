@@ -38,8 +38,10 @@ function buildingRank(record) {
 const compareBuildings=(a,b)=>buildingRank(b)-buildingRank(a) || b.footprint-a.footprint ||
   String(a.id??'').localeCompare(String(b.id??''));
 
+const buildingPointCount=building=>building.polygons.reduce((sum,p)=>sum+p.reduce((n,r)=>n+r.length,0),0);
+
 export function prepareBuildingLod(buildings,{minArea=.5,minDimension=0,tolerance=.06,maxBuildings=2500}={}) {
-  const original=(buildings||[]).length, originalPoints=(buildings||[]).reduce((sum,b)=>sum+b.polygons.flat(2).length,0);
+  const original=(buildings||[]).length, originalPoints=(buildings||[]).reduce((sum,b)=>sum+buildingPointCount(b),0);
   const candidates=(buildings||[]).flatMap(building=>{
     const polygons=building.polygons.filter(polygon=>{
       const ring=polygon[0]||[];
@@ -56,7 +58,7 @@ export function prepareBuildingLod(buildings,{minArea=.5,minDimension=0,toleranc
     const open=ring.slice(0,-1), simplified=simplifyPolyline(open,tolerance);
     return simplified.length>=3?simplified.concat([simplified[0]]):ring;
   }))}));
-  const points=limited.reduce((sum,b)=>sum+b.polygons.flat(2).length,0);
+  const points=limited.reduce((sum,b)=>sum+buildingPointCount(b),0);
   return {buildings:limited,stats:{original,shown:limited.length,omitted:original-limited.length,originalPoints,points,simplified:Math.max(0,originalPoints-points)}};
 }
 
@@ -64,10 +66,11 @@ export function prepareBuildingLod(buildings,{minArea=.5,minDimension=0,toleranc
 // after each tile bounds memory even when one tile contains thousands of parts.
 export function limitCityFootprints(records,maxPoints,maxCount=2500){
   const kept=[];
+  if(maxCount<=0||maxPoints<=0)return kept;
   let used=0;
   records.sort(compareBuildings);
   for(const building of records){
-    const points=building.polygons.reduce((sum,p)=>sum+p.reduce((n,r)=>n+r.length,0),0);
+    const points=buildingPointCount(building);
     if(used+points>maxPoints)continue;
     kept.push(building);used+=points;
     if(kept.length===maxCount)break;
@@ -80,13 +83,16 @@ export function limitCityFootprints(records,maxPoints,maxCount=2500){
 export function mergeBuildingFootprints(osm,tiles,width,height){
   if(!osm.length)return tiles;
   const parents=osm.filter(record=>!record.part||record.outline);
+  const exactIDs=new Set(parents.map(record=>record.id));
   const lookup=footprintIndex(parents,width,height);
   const unmatched=tiles.filter(tile=>{
+    if(tile.osmRef&&exactIDs.has(tile.osmRef))return false;
     const area=tile.footprint??tile.polygons.reduce((sum,p)=>sum+footprintArea(p),0);
     for(const raw of lookup(footprintBounds(tile))){
       try{
         const overlap=polygonClipping.intersection(raw.polygons,tile.polygons);
-        if(overlap.reduce((sum,p)=>sum+footprintArea(p),0)>=area*.75)return false;
+        const covered=overlap.reduce((sum,p)=>sum+footprintArea(p),0);
+        if(tile.detailSource==='urban'?covered>1e-4:covered>=area*.75)return false;
       }catch{ /* Keep tile geometry if an overlap cannot be established. */ }
     }
     return true;

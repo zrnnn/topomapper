@@ -38,6 +38,30 @@ test('An open landmark surface is reconstructed as a closed printable mesh',asyn
   try{assert.equal(solid.status(),'NoError');assert.ok(solid.volume()>0);}finally{solid.delete();}
 });
 
+test('Whole-city landmark size and gateway failures retry the city center',async()=>{
+  const city={...state,renderBbox:{sw:{lat:52.34,lng:13.09},ne:{lat:52.68,lng:13.76}}};
+  for(const rejection of ['Response exceeds size limit','Mirror: HTTP 504']){
+    const queries=[];
+    const result=await loadLandmarkModels(city,{
+      signal:new AbortController().signal,budget:{bytes:0,maxBytes:1024},
+      lookup:async(query,_signal,_progress,options)=>{
+        queries.push(query);
+        if(queries.length===1){
+          assert.equal(options.retryTransient,true);
+          throw new Error(rejection);
+        }
+        assert.equal(options.retryTransient,false);
+        return {elements:[]};
+      }
+    });
+    assert.equal(queries.length,2);
+    assert.match(queries[0],/52\.34,13\.09,52\.68,13\.76/);
+    assert.doesNotMatch(queries[1],/52\.34,13\.09,52\.68,13\.76/);
+    assert.equal(result.retryable,true);
+    assert.match(result.warnings[0],/city center/);
+  }
+});
+
 test('OSM-linked geometry replaces its footprint in 3D and carries source credits into exports',async()=>{
   const elements=[{type:'way',id:7,tags:{building:'yes',name:'Test monument','3dmr':'9300001',height:'20 m'},
     geometry:[[1.0009,1.0009],[1.0011,1.0009],[1.0011,1.0011],[1.0009,1.0011],[1.0009,1.0009]].map(([lon,lat])=>({lon,lat}))}];

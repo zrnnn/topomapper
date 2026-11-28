@@ -43,3 +43,26 @@ test('Worker completion, cancellation and startup failures release resources', a
     await assert.rejects(runWorker('mesh',{}),/Cannot clone/);assert.ok(instance.terminated);
   } finally { disposeWorkers();if(original===undefined) delete globalThis.Worker;else globalThis.Worker=original; }
 });
+
+test('Map worker sends changed layers once and rebuilds full, independently usable checkpoints',async t=>{
+  const {mapChanges}=await import('../src/lib/map-transfer.js');
+  let worker;
+  const original=globalThis.Worker;
+  globalThis.Worker=class{constructor(){worker=this;}postMessage(){}terminate(){}};
+  t.after(()=>{disposeWorkers();if(original===undefined)delete globalThis.Worker;else globalThis.Worker=original;});
+  const data={buildings:[],waterAreas:[{id:'lake'}]},previous={data,status:{completed:['water']}};
+  const checkpoints=[];
+  const promise=runWorker('map',{options:{previous}},{progress:p=>checkpoints.push(p.snapshot)});
+  const updated={data:{...data,buildings:[{id:'tower'}]},status:{completed:['water','buildings']}};
+  const patch=mapChanges(previous.data,updated);
+  assert.deepEqual(Object.keys(patch.layers),['buildings']);
+  worker.onmessage({data:structuredClone({progress:{mapPatch:patch}})});
+  const last=mapChanges(updated.data,updated);
+  assert.deepEqual(last.layers,{});
+  worker.onmessage({data:structuredClone({mapPatch:last})});
+  const result=await promise;
+  assert.deepEqual(checkpoints[0],updated);
+  assert.deepEqual(result,updated);
+  assert.equal(result.data.waterAreas,data.waterAreas);
+  assert.deepEqual(data.buildings,[]);
+});

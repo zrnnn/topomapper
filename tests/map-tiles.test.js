@@ -60,3 +60,12 @@ test('A tile rejected by the retained-memory limit remains pending and can be re
   await loadMapTiles(session,{request:async()=>({elements:[]})});
   assert.equal(session.covered,1);
 });
+
+test('A narrow corridor gets full coverage in the long direction without tiny crosswise strips',()=>{
+  const bounds={sw:{lat:0,lng:0},ne:{lat:.006,lng:1}};
+  const session=createMapTileSession(bounds);
+  assert.ok(session.total<=9);
+  assert.ok(session.pending.every(t=>t.bounds.sw.lat===0&&t.bounds.ne.lat===.006));
+  assert.deepEqual(session.pending.at(-1).bounds.ne,bounds.ne);
+  assert.ok(session.pending.every(t=>areaPlan(t.bounds).km2<=9));
+});

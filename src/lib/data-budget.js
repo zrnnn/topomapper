@@ -12,7 +12,11 @@ export async function readBounded(response,{maxBytes=8*1024*1024,budget,signal,o
   report(true);
   const accept=bytes=>{
     size+=bytes;if(budget)budget.bytes=(budget.bytes||0)+bytes;
-    if(size>maxBytes||(budget&&budget.bytes>budget.maxBytes))throw new DataLimitError('Map download exceeds the data budget. Reduce detail or choose a smaller area.');
+    if(size>maxBytes||(budget&&budget.bytes>budget.maxBytes)){
+      const error=new DataLimitError('Map download exceeds the data budget. Reduce detail or choose a smaller area.');
+      error.splitRecommended=!budget||budget.bytes<budget.maxBytes;
+      throw error;
+    }
     if(signal?.aborted)throw new DOMException('Cancelled','AbortError');
     report();
   };
@@ -29,7 +33,8 @@ export function downloadDetail(url,{loaded=0,total=null}={}){
   return `Downloading from ${new URL(url).hostname} · ${loaded.toLocaleString()}${total?'/'+total.toLocaleString():''} bytes loaded${total?'':' (total size unknown)'}`;
 }
 export function mapFailure(error){
-  if(error?.code)return error.code;
+  if(error?.name==='TimeoutError')return 'timeout';
+  if(typeof error?.code==='string')return error.code;
   const text=String(error?.message||error);
   if(/429|quota|rate.?limit/i.test(text))return 'quota';
   if(/maxsize|out of memory|too large|exceeds|exceeded.*memory/i.test(text))return 'size';

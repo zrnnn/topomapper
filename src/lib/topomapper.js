@@ -191,7 +191,10 @@ export function initTopomapper() {
       notice.textContent=missing.includes('buildings') && state.osmStatus.buildingCoverage
         ? `Building tiles loaded: ${state.osmStatus.buildingCoverage.done}/${state.osmStatus.buildingCoverage.total}. Download the current coverage or choose Retry missing building tiles. `+mapCoverageNotice(missing.filter(key=>key!=='buildings'))
         : mapCoverageNotice(missing);
-      notice.hidden=!missing.length;
+      if(active.buildings && (state.osmStatus.retryBuildingDetails||state.osmStatus.retryLandmarks)){
+        notice.textContent+=' Some direct building or landmark requests did not finish. Download the available model or return to Preview and retry OpenStreetMap details.';
+      }
+      notice.hidden=!notice.textContent.trim();
     }
     function showExportReadiness(){
       if(exportBusy || exportStatus.classList.contains('active'))return;
@@ -601,10 +604,12 @@ export function initTopomapper() {
         const timing=(result.status.timings||[]).map(t=>t.stage+': '+(t.ms/1000).toFixed(1)+' s'+(t.failed?' (unavailable)':'')).join(' · ');
         $('loadMetrics').textContent=`${result.status.source} · ${(result.status.durationMs/1000).toFixed(1)} s map layers · ${(result.status.bytes/1048576).toFixed(2)} MB downloaded · ${result.status.pointStats?.points?.toLocaleString()||0} retained points.${timing?' '+timing+'. Cached requests do not add download bytes.':''}`;
         const osmBuildings=result.data.buildings.filter(b=>b.detailSource==='osm').length;
-        if(osmBuildings){
-          const tileBuildings=result.data.buildings.length-osmBuildings-(result.status.urbanBlocks||0);
-          $('loadMetrics').textContent+=` Buildings kept · ${osmBuildings.toLocaleString()} detailed OpenStreetMap${tileBuildings?` · ${tileBuildings.toLocaleString()} vector footprints`:''}.`;
+        if(state.loadLayers?.buildings){
+          const tileBuildings=result.data.buildings.filter(b=>b.detailSource!=='osm'&&b.detailSource!=='urban'&&!b.landmarkModel).length;
+          const linked=result.data.buildings.filter(b=>b.landmarkModel).length;
+          $('loadMetrics').textContent+=` Buildings kept · ${osmBuildings.toLocaleString()} direct OpenStreetMap footprints · ${tileBuildings.toLocaleString()} vector footprints · ${linked.toLocaleString()} linked landmark models.`;
         }
+        if(result.status.buildingDetailNotice)$('loadMetrics').textContent+=' '+result.status.buildingDetailNotice;
         if(result.status.landmarkNotice)$('loadMetrics').textContent+=' '+result.status.landmarkNotice;
         if(result.status.urbanBlocks)$('loadMetrics').textContent+=` ${result.status.urbanBlocks.toLocaleString()} estimated building blocks fill gaps in mapped urban areas.`;
         if(result.status.pointStats?.tolerance>0.2){
@@ -1884,6 +1889,7 @@ export function initTopomapper() {
       interactions.forEach(control => control.disable());
       $('generationPanel').hidden=false;
       $('retryMapLayers').hidden=true;
+      $('mapProviderNotice').hidden=true;
       $('generationProgress').hidden=false;
       showGenerationStatus({phase:'terrain',title:'Checking the selected area',detail:'Validating the map frame…'});
       $('suggestionBox').style.display='none';
@@ -1952,6 +1958,8 @@ export function initTopomapper() {
         const exportCurrent=overlayController.signal.reason==='export-current';
         if(controller.signal.aborted || disposed) throw new DOMException('Cancelled', 'AbortError');
         const mapUsable=state.osmStatus.loaded;
+        const wantsDetailRetry=state.osmStatus.retryBuildingDetails||state.osmStatus.retryLandmarks;
+        const accessDenied=state.osmStatus.accessDenied||[];
         state.osmStatus.ignored = !mapUsable;
         outputMode=mode;modelWorkflow.invalidate();
         stage='preview';
@@ -1959,12 +1967,21 @@ export function initTopomapper() {
         showGenerationStatus({phase:'render',title:'Preparing preview',detail:outputMode==='3d'?'Opening the 3D workspace…':'Rendering the 2D artwork…'});
         if(outputMode==='2d')renderSVG();
         setStep(exportCurrent?'3':previousStep);
-        showGenerationStatus({phase:'render',percent:100,state:mapComplete&&!terrainNotice?'success':'warning',title:mapComplete&&!terrainNotice?'Area ready':mapUsable?'Area ready with notices':'Terrain ready with missing layers',detail:(terrainNotice||terrain.source)+(mapComplete?' · Map layers loaded.':mapUsable?` · Loaded layers remain available. ${state.osmStatus.error}`:' · Map overlays unavailable; terrain-only work remains available.')});
+        const withNotices=!mapComplete||terrainNotice||wantsDetailRetry||accessDenied.length;
+        showGenerationStatus({phase:'render',percent:100,state:withNotices?'warning':'success',title:withNotices?(mapUsable?'Area ready with notices':'Terrain ready with missing layers'):'Area ready',detail:(terrainNotice||terrain.source)+(mapComplete?(wantsDetailRetry?' · Some building or landmark details can be retried.':' · Map layers loaded.'):mapUsable?` · Loaded layers remain available. ${state.osmStatus.error}`:' · Map overlays unavailable; terrain-only work remains available.')});
         $('retryGeneration').hidden=mapUsable;
         lastFrame={wMm:state.wMm,hMm:state.hMm,shape:state.shape};
         $('terrainSource').textContent = (terrainNotice?terrainNotice+' ':'')+(mapComplete ? [terrain.source,state.osmStatus.source].filter(Boolean).join(' · ') : `${terrain.source} · ${state.osmStatus.error}${mapUsable?' Loaded layers were preserved.':' Use Retry map layers below.'}`)+(state.cityOverview?' · Adaptive city detail. Use Edit layers to change the requested data.':'');
         if(state.osmStatus.landmarkNotice)$('terrainSource').textContent+=' '+state.osmStatus.landmarkNotice;
         const missing=incompleteMapLayers(state.osmStatus,selectedLayers(state));
+        const providerNotice=$('mapProviderNotice');
+        const credentials=accessDenied.length
+          ? `${accessDenied.join(', ')} denied access. Check that provider’s account and API key under Area → Data provider options. Public providers work without an account.`
+          : wantsDetailRetry||(!mapComplete&&/HTTP (429|502|503|504)|timed out|retry in/i.test(state.osmStatus.error??''))
+            ? 'Public map providers work without an account. Retry to request missing details, or configure an optional provider key under Area → Data provider options.'
+            : '';
+        providerNotice.textContent=[state.osmStatus.buildingDetailNotice,credentials].filter(Boolean).join(' ');
+        providerNotice.hidden=!providerNotice.textContent;
         if(!mapComplete && missing.length && !state.osmStatus.buildingCoverage && !exportCurrent && !mapSignal.aborted){
           $('terrainSource').textContent+=' '+describeError(state.osmStatus.error,'map').action;
         }
@@ -1973,8 +1990,9 @@ export function initTopomapper() {
           $('terrainSource').textContent+=` Elevation samples are ${terrainPitch.toFixed(1)} mm apart on this print. Select a smaller geographic area for finer terrain.`;
         }
         $('terrainSource').classList.toggle('warning',!!terrainNotice || !mapComplete || !!state.osmStatus.landmarkNotice || (wantsTerrain && terrainPitch>1.05));
-        $('retryMapLayers').textContent=state.osmStatus.buildingCoverage?'Retry missing building tiles':'Retry map layers';
-        $('retryMapLayers').hidden=!missing.length;
+        $('retryMapLayers').textContent=state.osmStatus.buildingCoverage?'Retry missing building tiles':
+          wantsDetailRetry&&!missing.length?'Retry OpenStreetMap details':'Retry map layers';
+        $('retryMapLayers').hidden=!(missing.length||wantsDetailRetry);
         if($('modal').classList.contains('open')&&outputMode==='3d'&&workspaceStep!=='3')modelWorkflow.open(deadline);
       } catch(error) {
         if(!disposed)showGenerationError(error,stage);

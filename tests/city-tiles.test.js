@@ -177,3 +177,60 @@ test('City plans preserve Berlin footprint coverage and fall back to mapped urba
   assert.equal(regional.blocksOnly,true);
   assert.ok(regional.tiles.length<=48);
 });
+
+test('Shaped vector plans exclude off-print tiles and retain every sampled edge and interior tile',async()=>{
+  const {vectorTilePlan}=await import('../src/lib/city-tiles.js');
+  const {createGeometry}=await import('../src/lib/geometry.js');
+  const n=2**13;
+  const bounds={sw:{lat:yLatitude(3200/n),lng:4000/n*360-180},ne:{lat:yLatitude(3184/n),lng:4016/n*360-180}};
+  for(const shape of ['circle','hex']){
+    const frame={wMm:200,hMm:200,shape};
+    const options={native:true,maxZoom:13,maxTiles:300,width:200,height:200};
+    const full=vectorTilePlan(bounds,options), shaped=vectorTilePlan(bounds,{...options,shape});
+    assert.equal(shaped.z,13);assert.ok(shaped.tiles.length<full.tiles.length);
+    const keys=new Set(shaped.tiles.map(t=>t.x+'/'+t.y));
+    const geometry=createGeometry(frame);
+    for(let y=.5;y<200;y+=1)for(let x=.5;x<200;x+=1){
+      if(geometry.isInShape(x,y))assert.ok(keys.has(Math.floor(4000+x/200*16)+'/'+Math.floor(3184+y/200*16)));
+    }
+    assert.equal(vectorTilePlan(bounds,{...options,shape,maxTiles:shaped.tiles.length}).z,13);
+  }
+});
+
+test('City recovery caps each retry batch and changes mirrors after repeated gateway failures',async()=>{
+  const {loadCityTiles}=await import('../src/lib/city-tiles.js');
+  const n=2**14,x=6000,y=6000;
+  const targetTiles=Array.from({length:42},(_,i)=>({x:x+i,y,z:14}));
+  const frame={...state,outputMode:'3d',renderBbox:{sw:{lat:yLatitude((y+1)/n),lng:x/n*360-180},ne:{lat:yLatitude(y/n),lng:(x+42)/n*360-180}}};
+  const signature=[false,...targetTiles.map(t=>[t.z,t.x,t.y].join('/'))].join(':');
+  const missing=targetTiles.map((_,i)=>i).slice(1);
+  const coverage={signature,done:1,total:42,next:42,missing};
+  let primary=0,mirror=0;
+  const sourceHealth=new Map();
+  const options={targetTiles,cityBuildings:true,sourceHealth,fetchImpl:async url=>{
+    const host=new URL(url).hostname;
+    if(url.endsWith('planet')||url.endsWith('tiles.json'))return Response.json({tiles:['/recovery-test/{z}/{x}/{y}'],maxzoom:14});
+    if(host.includes('openfreemap')){primary++;return new Response(null,{status:502});}
+    mirror++;return new Response(new Uint8Array());
+  }};
+  const first=await loadCityTiles(frame,{...options,continuation:coverage});
+  assert.equal(mirror,32);assert.equal(first.coverage.done,33);
+  assert.ok(primary>=2&&primary<=5,'The unhealthy primary should yield subsequent requests to the mirror');
+  const second=await loadCityTiles(frame,{...options,continuation:first.coverage});
+  assert.equal(mirror,41);assert.equal(second.coverage.done,42);
+  assert.deepEqual(second.coverage.missing,[]);
+});
+
+test('The first city batch covers every district and the full plan visits each footprint tile once',async()=>{
+  const {adaptiveCityPlan,vectorTilePlan}=await import('../src/lib/city-tiles.js');
+  const frame={...state,wMm:240,hMm:200,renderBbox:{sw:{lat:52.34,lng:13.09},ne:{lat:52.68,lng:13.76}}};
+  const meta={maxzoom:14,vector_layers:[{id:'building',minzoom:13}]};
+  const plan=adaptiveCityPlan(frame,meta,{buildings:'building'},false,true);
+  const raster=vectorTilePlan(frame.renderBbox,{native:true,maxZoom:13,maxTiles:256});
+  const key=t=>t.x+'/'+t.y;
+  assert.deepEqual(plan.tiles.map(key).sort(),raster.tiles.map(key).sort());
+  const first=raster.tiles[0],last=raster.tiles.at(-1);
+  const district=t=>Math.floor((t.x-first.x)*4/(last.x-first.x+1))+4*Math.floor((t.y-first.y)*4/(last.y-first.y+1));
+  assert.equal(new Set(plan.tiles.slice(0,32).map(district)).size,16);
+  assert.deepEqual(adaptiveCityPlan(frame,meta,{buildings:'building'},false,true).tiles,plan.tiles);
+});

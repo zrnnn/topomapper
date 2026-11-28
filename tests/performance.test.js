@@ -81,7 +81,8 @@ test('Persistent cache requests use only the digest of a custom provider query',
 test('Two detail stages overlap but publish in priority order; buildings start last',async()=>{
   const stages=['water','green','labels','rivers','roads','buildings'];
   const pending=new Map(),started=[],published=[];
-  const run=loadMapLayers({...state,includeBuildings:true},{endpoints:['https://concurrency.fixture'],
+  const frame={...state,includeBuildings:true,rawMapDetail:true,renderBbox:{sw:{lat:47,lng:11},ne:{lat:47.02,lng:11.02}}};
+  const run=loadMapLayers(frame,{endpoints:['https://concurrency.fixture'],
     request:async query=>{
       const stage=query.includes('["building"]')?'buildings':query.includes('["highway"')?'roads':query.includes('["waterway"~')?'rivers':query.includes('forest')?'green':query.includes('node[')?'labels':'water';
       started.push(stage);
@@ -97,7 +98,7 @@ test('Two detail stages overlap but publish in priority order; buildings start l
 });
 
 test('Neighborhood layers share one query and preserve ordered output on cache hits',async()=>{
-  const small={...state,renderBbox:{sw:{lat:47,lng:11},ne:{lat:47.002,lng:11.002}},includeBuildings:true};
+  const small={...state,renderBbox:{sw:{lat:47,lng:11},ne:{lat:47.002,lng:11.002}},includeBuildings:true,rawMapDetail:true};
   const queries=[],options={endpoints:['https://neighborhood.fixture'],request:async q=>{queries.push(q);return {elements:[]};}};
   for(let i=0;i<2;i++){
     const result=await loadMapLayers(small,options);
@@ -110,7 +111,7 @@ test('Neighborhood layers share one query and preserve ordered output on cache h
 
 test('A rejected neighborhood batch falls back to layers and retries only missing stages',async()=>{
   let calls=0;
-  const small={...state,renderBbox:{sw:{lat:47,lng:11},ne:{lat:47.002,lng:11.002}}};
+  const small={...state,renderBbox:{sw:{lat:47,lng:11},ne:{lat:47.002,lng:11.002}},rawMapDetail:true};
   const options={endpoints:['https://neighborhood-retry.fixture'],request:async q=>{
     calls++;if(q.includes('["highway"'))throw new Error('HTTP 429 quota exceeded');return {elements:[]};
   }};
@@ -155,7 +156,8 @@ test('An oversized native batch keeps base overlays and requests only the remain
     modes.push(neighborhood);
     if(neighborhood)throw Object.assign(new Error('geometry limit'),{code:'size'});
     assert.equal(s.loadLayers.buildings,false);
-    assert.equal(s.loadLayers.roads,false);
+    assert.equal(s.loadLayers.roads,true);
+    assert.equal(s.loadLayers.minorRoads,false);
     return {data:emptyMapData(),tiles:2,source:'tile fixture'};
   },request:async query=>{queries.push(query);return {elements:[]};}});
   assert.deepEqual(modes,[true,false]);
@@ -211,7 +213,7 @@ test('A dense neighborhood splits immediately after an oversized response withou
   assert.equal(new Set(queries).size,5);assert.equal(queries.length,5);
 });
 
-test('An exhausted download budget still publishes ready tiles and skips uncached detailed requests',async()=>{
+test('An exhausted vector download budget leaves the direct building allowance available',async()=>{
   const calls=[];
   const result=await loadMapLayers({...state,cityOverview:true,includeBuildings:true},{
     cityLoader:async(_s,{budget})=>{
@@ -220,7 +222,31 @@ test('An exhausted download budget still publishes ready tiles and skips uncache
     },request:async q=>{calls.push(q);return {elements:[]};}
   });
   assert.deepEqual(result.status.completed,['areas','rivers','roads']);
-  assert.match(result.status.error,/buildings:.*budget/);assert.equal(calls.length,0);
+  assert.match(result.status.error,/buildings:.*budget/);assert.equal(calls.length,1);
+  assert.match(calls[0],/wikidata/);
+});
+
+test('A full tile allowance leaves room to load selected streets directly',async()=>{
+  const frame={...state,renderBbox:{sw:{lat:47,lng:11},ne:{lat:47.002,lng:11.002}},
+    loadLayers:{roads:true,minorRoads:true,water:true,green:false,rivers:false,labels:false,buildings:false}};
+  const calls=[];
+  const result=await loadMapLayers(frame,{
+    cityLoader:async(_state,{budget})=>{
+      budget.bytes=budget.maxBytes;
+      throw Object.assign(new Error('Tile download budget reached'),{code:'size'});
+    },
+    request:async(query,{budget})=>{
+      calls.push(query);
+      assert.equal(budget.bytes,0);
+      return {elements:[{type:'way',id:1,tags:{highway:'residential'},
+        geometry:[{lat:47.001,lon:11},{lat:47.001,lon:11.002}]}]};
+    }
+  });
+  assert.equal(calls.length,1);
+  assert.match(calls[0],/residential/);
+  assert.deepEqual(result.status.completed,['roads']);
+  assert.equal(result.data.roadLines.length,1);
+  assert.match(result.status.error,/water areas: Map download budget reached/);
 });
 
 test('An interrupted road never connects across missing coordinates; other features remain usable',async()=>{
@@ -231,7 +257,8 @@ test('An interrupted road never connects across missing coordinates; other featu
     {type:'way',id:3,tags:{building:'yes'},geometry:[point(0),point(1),{lat:47.03,lon:11.02},point(0)]},
     {type:'node',id:4,tags:{place:'town',name:'Missing coordinates'}}
   ];
-  const result=await loadMapLayers({...state,includeBuildings:true},{endpoints:['https://gaps.fixture'],request:async()=>({elements})});
+  const result=await loadMapLayers({...state,includeBuildings:true,rawMapDetail:true},
+    {endpoints:['https://gaps.fixture'],request:async()=>({elements})});
   assert.equal(result.status.error,null);assert.equal(result.data.labels.length,0);
   assert.equal(result.data.buildings.length,1);
   assert.deepEqual(result.data.roadLines.map(road=>road.points.length),[2,2]);
@@ -314,4 +341,78 @@ test('Dense buildings fit the remaining point budget without simplifying complet
   assert.ok(result.data.buildings.length>0 && result.data.buildings.length<buildings.length);
   assert.equal(countMapPoints(result.data),result.status.pointStats.points);
   assert.match(result.status.error,/footprint|buildings omitted/);
+});
+
+test('Retrying a missing water layer from vector tiles preserves completed parks and labels',async()=>{
+  const park={id:'park',polygons:[[[[2,2],[8,2],[8,8],[2,8],[2,2]]]]};
+  const label={name:'Saved town',lat:47.05,lon:11.05,place:'town'};
+  const previous={data:{...emptyMapData(),greenAreas:[park],labels:[label]},
+    status:{completed:['green','labels'],source:'OpenStreetMap / Overpass'}};
+  const result=await loadMapLayers({...state,loadLayers:{water:true,green:true,labels:true,buildings:false,rivers:false,roads:false}},{
+    previous,cityLoader:async()=>({data:{...emptyMapData(),waterAreas:[{...park,id:'lake'}]},source:'Vector fixture',tiles:1})
+  });
+  assert.deepEqual(result.data.greenAreas,[park]);
+  assert.deepEqual(result.data.labels,[label]);
+  assert.equal(result.data.waterAreas[0].id,'lake');
+});
+
+test('An overlay retry fetches just the missing tiles and joins water across the recovered edge',async()=>{
+  const coverage={signature:'overlay-fixture',next:2,done:1,total:2,start:0,missing:[1]};
+  const frame={...state,includeBuildings:false,loadLayers:{water:true,green:false,labels:false,rivers:false,roads:false,buildings:false}};
+  const rect=(left,right)=>({polygons:[[[[left,5],[right,5],[right,25],[left,25],[left,5]]]]});
+  const first=await loadMapLayers(frame,{cityLoader:async()=>({coverage,data:{...emptyMapData(),waterAreas:[rect(0,20)]},tiles:1,source:'Tile fixture'})});
+  assert.match(first.status.error,/1\/2/);
+  const recovered=await loadMapLayers(frame,{previous:first,cityLoader:async(_s,options)=>{
+    assert.deepEqual(options.continuation,coverage);
+    return {coverage:{...coverage,start:1,done:2,missing:[]},data:{...emptyMapData(),waterAreas:[rect(20,40)]},tiles:1,source:'Tile fixture'};
+  },request:async()=>{throw Error('Unexpected raw fallback');}});
+  assert.equal(recovered.status.error,null);
+  assert.equal(recovered.data.waterAreas.length,1);
+  const xs=recovered.data.waterAreas[0].polygons[0][0].map(([x])=>x);
+  assert.equal(Math.min(...xs),0);
+  assert.equal(Math.max(...xs),40);
+});
+
+test('Reading a nearly expired disk tile does not give it another day in memory',async t=>{
+  const ttl=86400000,saved=Date.now()-ttl+400;
+  const clock=t.mock.method(Date,'now',()=>saved+ttl-100);
+  const originalCaches=globalThis.caches,originalLocation=globalThis.location;
+  try{
+    globalThis.location={origin:'https://cache-clock.fixture'};
+    globalThis.caches={open:async()=>({match:async()=>new Response(new Uint8Array([5]),{headers:{'x-saved-at':String(saved)}})})};
+    const {cachedBytes}=await import('../src/lib/data-cache.js');
+    assert.deepEqual(await cachedBytes('expiry-fixture'),new Uint8Array([5]));
+    clock.mock.mockImplementation(()=>saved+ttl+1);
+    assert.equal(await cachedBytes('expiry-fixture'),null);
+  }finally{
+    if(originalCaches===undefined)delete globalThis.caches;else globalThis.caches=originalCaches;
+    if(originalLocation===undefined)delete globalThis.location;else globalThis.location=originalLocation;
+  }
+});
+
+test('Retrying a split water query reuses its successful leaves and never repeats the oversized parent',async()=>{
+  const frame={...state,rawMapDetail:true,loadLayers:{water:true,green:false,labels:false,rivers:false,roads:false,buildings:false},
+    renderBbox:{sw:{lat:47,lng:11},ne:{lat:47.01,lng:11.01}}};
+  const calls=[];
+  const ring=[{lat:47.001,lon:11.001},{lat:47.002,lon:11.001},{lat:47.002,lon:11.002},{lat:47.001,lon:11.001}];
+  let online=false;
+  const options={endpoints:['https://water-sections.fixture'],request:async query=>{
+    calls.push(query);
+    if(query===calls[0])throw Object.assign(new Error('Response too large'),{code:'size'});
+    if(calls.length===3&&!online)throw Error('HTTP 502');
+    return {elements:[{type:'way',id:7,tags:{natural:'water'},geometry:ring}]};
+  }};
+  const first=await loadMapLayers(frame,options);
+  assert.equal(first.data.waterAreas.length,1);
+  assert.deepEqual(first.status.completed,[]);
+  assert.match(first.status.error,/1\/4/);
+  assert.equal(first.status.loaded,true);
+  online=true;
+  const result=await loadMapLayers(frame,{...options,previous:first});
+  assert.deepEqual(result.status.completed,['water']);
+  assert.equal(result.status.error,null);
+  assert.equal(result.data.waterAreas.length,1);
+  assert.equal(calls.filter(q=>q===calls[0]).length,1);
+  assert.equal(calls.filter(q=>q===calls[1]).length,1);
+  assert.equal(calls.length,6);
 });

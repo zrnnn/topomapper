@@ -149,7 +149,7 @@
         <div class="group">
           <label class="ui-label" for="mapDetailSource">Map detail source</label>
           <select id="mapDetailSource"><option value="auto">Automatic · OpenStreetMap and tiles</option><option value="raw">Detailed OpenStreetMap · Overpass</option></select>
-          <p class="control-help">Automatic prioritizes detailed buildings on smaller frames and adds vector footprints when needed. A 3D frame up to 1 km² can include separately mapped towers and wings.</p>
+          <p class="control-help">Automatic combines direct OpenStreetMap buildings with vector tiles. City details may take longer. Public providers are available without an account or API key.</p>
           <label class="ui-label" for="overpassProvider">Optional Overpass provider</label>
           <select id="overpassProvider" bind:value={overpassProvider}>
             <option value="">Public services or custom URL</option>
@@ -158,7 +158,7 @@
           {#if overpassProvider}
             <label class="ui-label" for="overpassKey">{overpassProvider} API key</label>
             {#key overpassProvider}<input id="overpassKey" type="password" autocomplete="off" placeholder="Enter your personal key">{/key}
-            <p class="control-help">With a key, detailed map requests start at {overpassProvider}. Leave it blank to use the public services.</p>
+            <p class="control-help">{overpassProvider} requires its own API key. Get one from that provider before selecting it here. Leave this field blank to use public services.</p>
           {:else}
             <label class="ui-label" for="customOverpassEndpoint">Custom HTTPS endpoint</label>
             <input id="customOverpassEndpoint" type="url" inputmode="url" placeholder="Optional">
@@ -312,6 +312,7 @@
       </div>
       <div id="modelFeedback" class="model-feedback operation-panel mode-3d" data-state="idle"><div class="operation-head"><span class="operation-icon" aria-hidden="true"><Box size={17}/></span><div><strong id="modelTitle">3D model</strong><p id="modelStatus" role="status">Choose settings, then update the model.</p></div><span id="modelPercent" class="operation-percent"></span></div><progress id="modelProgress" max="100" hidden aria-label="3D model progress"></progress><div id="modelError" class="error-report" hidden role="alert"><span id="modelErrorAction" class="error-action"></span><details><summary>Technical details</summary><code id="modelErrorTechnical"></code></details></div><details id="modelMetricsPanel" class="source-details" hidden><summary>Model details</summary><p id="modelMetrics" class="status-text"></p></details><button id="retryModel" class="btn-secondary" hidden>Retry model</button></div>
       <div id="terrainSource" class="status-text"></div>
+      <p id="mapProviderNotice" class="coverage-warning" role="status" hidden></p>
       <p id="previewLoadStatus" class="control-help" role="status" hidden></p>
       <button id="retryMapLayers" class="btn-secondary" type="button" hidden>Retry map layers</button>
       <div class="step-content active" data-step="2">
