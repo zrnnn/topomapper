@@ -13,6 +13,8 @@ test('City selections warn and split the entire extent without gaps',()=>{
 });
 test('Small selections load finer terrain; larger prints request more detail',()=>{
   const small={sw:{lat:0,lng:0},ne:{lat:.001,lng:.001}},city={sw:{lat:0,lng:0},ne:{lat:.1,lng:.1}};
+  assert.equal(detailPlan(small).cols,601);
+  assert.equal(detailPlan(city).cols,301);
   assert.ok(detailPlan(small).samples>detailPlan(city).samples);
   assert.ok(detailPlan(city,400,280).samples>detailPlan(city).samples);
   assert.equal(detailPlan(small).minPerimeter,0);
@@ -24,9 +26,10 @@ test('Terrain sampling follows both physical axes and vector budgets follow prin
   const {maxModelWidth,printPointBudget}=await import('../src/lib/area-plan.js');
   const bbox={sw:{lat:0,lng:0},ne:{lat:.001,lng:.003}};
   const landscape=detailPlan(bbox,300,50),portrait=detailPlan(bbox,50,300);
-  assert.equal(landscape.cols,601);assert.equal(landscape.rows,101);
+  assert.equal(landscape.cols,901);assert.equal(landscape.rows,151);
   assert.equal(landscape.cols,portrait.rows);
   assert.equal(maxModelWidth(100,200),150);
   assert.ok(printPointBudget(50,50,60000)<printPointBudget(300,300,60000));
+  assert.equal(printPointBudget(50,50,90000),22500);
   assert.equal(printPointBudget(300,300,60000),60000);
 });

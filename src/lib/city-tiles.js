@@ -1,4 +1,4 @@
-import {MIN_DETAIL_MM} from './area-plan.js';
+import {MIN_DETAIL_MM,MAP_DETAIL_MULTIPLIER} from './area-plan.js';
 import {printDetail,aggregateBuildingBlocks} from './print-detail.js';
 import {VectorTile,classifyRings} from '@mapbox/vector-tile';
 import {PbfReader} from 'pbf';
@@ -83,7 +83,7 @@ export const CITY_TILE_LIMIT=256;
 const CITY_BATCH=32;
 const TILE_LANES=3;
 const tileKey=({x,y,z})=>z+'/'+x+'/'+y;
-const emptyTile=()=>({data:emptyMapData(),vertices:0,omittedPolygons:0});
+const emptyTile=()=>({data:emptyMapData(),urbanAreas:[],protectedParks:[],vertices:0,omittedPolygons:0});
 
 // Buffered water polygons are clipped to each tile. Remove their shared edges
 // before drawing transparent fills or writing closed outlines for CAD.
@@ -122,7 +122,7 @@ export function adaptiveCityPlan(state,metadata,source,neighborhood,cityBuilding
 
 export async function loadCityTiles(state,{
   signal,budget,progress=()=>{},fetchImpl=fetch,stallMs=6500,
-  neighborhood=false,cityBuildings=false,onTileProgress=()=>{},continuation=null
+  neighborhood=false,cityBuildings=false,onTileProgress=()=>{},continuation=null,urbanFallback=false
 }={}){
   const sources=new Map(), failures=new Set(), used=new Set();
   function getSource(source){
@@ -156,6 +156,7 @@ export async function loadCityTiles(state,{
   if(!primary)throw new Error([...failures].join(' · '));
   const plan=adaptiveCityPlan(state,meta,primary,neighborhood,cityBuildings);
   const blocksOnly=!!plan.blocksOnly;
+  if(blocksOnly && state.outputMode==='2d')throw new Error('This selection exceeds the footprint tile limit. Choose a smaller area for 2D buildings.');
   const signature=plan.tiles[0]&&[tileKey(plan.tiles[0]),tileKey(plan.tiles.at(-1)),blocksOnly].join(':');
   const samePlan=continuation?.signature===signature;
   const start=samePlan?continuation.done:0;
@@ -171,8 +172,8 @@ export async function loadCityTiles(state,{
   let cursor=0,done=0,settled=0,omittedPolygons=0,footprints=[];
   const tiles=new Array(indices.length);
   const positions=indices.map(i=>plan.tiles[i]);
-  const pointsPerTile=Math.max(1200,Math.floor(140000/plan.tiles.length));
-  const countPerTile=cityBuildings?Math.max(64,Math.ceil(7500/plan.tiles.length)):2500;
+  const pointsPerTile=Math.floor(MAP_DETAIL_MULTIPLIER*Math.max(1200,140000/plan.tiles.length));
+  const countPerTile=cityBuildings?Math.ceil(MAP_DETAIL_MULTIPLIER*Math.max(64,7500/plan.tiles.length)):2500;
   function update(detail){
     onTileProgress({done:initialDone+(retrying?settled:done),total:retrying?positions.length:plan.tiles.length,
       elapsedMs:elapsed+performance.now()-started});
@@ -182,7 +183,7 @@ export async function loadCityTiles(state,{
     const url=template.replace('{z}',tile.z).replace('{x}',tile.x).replace('{y}',tile.y);
     const payload=await getBytes(url,{signal,budget,fetchImpl,stallMs,progress:detail=>progress(`${detail} · tile ${index+1}/${plan.tiles.length}`)});
     signal?.throwIfAborted();
-    const decoded=decodeCityTile(payload.bytes,tile,state,{neighborhood,source,cityBuildings,blocksOnly,
+    const decoded=decodeCityTile(payload.bytes,tile,state,{neighborhood,source,cityBuildings,blocksOnly,urbanFallback,
       // Leave room to simplify and group small footprints before the final
       // per-tile cap, while bounding the geometry retained while decoding.
       buildingPointLimit:Math.max(12000,pointsPerTile*4),buildingCountLimit:Math.max(600,countPerTile*2)});
@@ -208,6 +209,8 @@ export async function loadCityTiles(state,{
           for(let dy=0;dy<2;dy++)for(let dx=0;dx<2;dx++){
             const child=await readTile({x:tile.x*2+dx,y:tile.y*2+dy,z:tile.z+1},source,template,index);
             for(const key of Object.keys(result.data))result.data[key].push(...child.data[key]);
+            result.urbanAreas.push(...child.urbanAreas);
+            result.protectedParks.push(...child.protectedParks);
             result.omittedPolygons+=child.omittedPolygons;
           }
           return result;
@@ -243,8 +246,11 @@ export async function loadCityTiles(state,{
         const decoded=await fetchTile(tile,index);
         const buildings=decoded.data.buildings;
         decoded.data.buildings=[];
-        tiles[i]=applyMapPointBudget(decoded.data,{maxPoints:pointsPerTile,fitOverlays:true}).data;
-        footprints=limitCityFootprints(footprints.concat(limitCityFootprints(buildings,pointsPerTile,countPerTile)),60000);
+        const coverageAreas=records=>limitCityFootprints(
+          prepareBuildingLod(records,{minArea:.25,tolerance:0,maxBuildings:120}).buildings,Math.min(pointsPerTile,3000));
+        tiles[i]={data:applyMapPointBudget(decoded.data,{maxPoints:pointsPerTile,fitOverlays:true}).data,
+          urbanAreas:coverageAreas(decoded.urbanAreas),protectedParks:coverageAreas(decoded.protectedParks)};
+        footprints=limitCityFootprints(footprints.concat(limitCityFootprints(buildings,pointsPerTile,countPerTile)),60000*MAP_DETAIL_MULTIPLIER);
         omittedPolygons+=decoded.omittedPolygons;
         done++;
       }catch(error){
@@ -258,11 +264,15 @@ export async function loadCityTiles(state,{
   missed.push(...indices.slice(cursor));
   const coverage={signature,start,done:start+done,total:plan.tiles.length,zoom:plan.z,
     next:retrying?next:next+indices.length,elapsed:elapsed+performance.now()-started,expansions,missing:missed.sort((a,b)=>a-b),blocksOnly};
-  const data=emptyMapData();
-  for(const item of tiles)if(item)for(const key of Object.keys(data))data[key].push(...item[key]);
+  const data=emptyMapData(),urbanAreas=[],protectedParks=[];
+  for(const item of tiles)if(item){
+    for(const key of Object.keys(data))data[key].push(...item.data[key]);
+    urbanAreas.push(...item.urbanAreas);
+    protectedParks.push(...item.protectedParks);
+  }
   data.waterAreas=stitchTileWater(data.waterAreas);
   data.buildings=footprints;
-  return {data,coverage,omittedPolygons,tiles:done,zoom:plan.z,blocksOnly,issues:[...failures].slice(0,3),
+  return {data,urbanAreas,protectedParks,coverage,omittedPolygons,tiles:done,zoom:plan.z,blocksOnly,issues:[...failures].slice(0,3),
     source:([...used].join(' + ')||primary.name)+(blocksOnly?' · mapped urban areas':cityBuildings?' · city footprint tiles':neighborhood?' · detailed vector tiles':'')};
 }
 function tileBuilding(properties) {
@@ -273,13 +283,13 @@ function tileBuilding(properties) {
   return {name:String(properties.name||'Building'),landmark:isLandmark(properties),height,
     hide3d:[true,1,'true'].includes(properties.hide_3d)};
 }
-export function decodeCityTile(bytes,{x,y,z},state,{neighborhood=false,cityBuildings=false,blocksOnly=false,source=tileSources[0],
+export function decodeCityTile(bytes,{x,y,z},state,{neighborhood=false,cityBuildings=false,blocksOnly=false,urbanFallback=false,source=tileSources[0],
   buildingPointLimit=30000,buildingCountLimit=2500}={}){
   const tile=new VectorTile(new PbfReader(bytes)),data=emptyMapData(),project=mapProjection(state),geometry=createGeometry(state);
   const n=2**z;
   const tileRing=[[x/n*360-180,yLatitude(y/n)],[(x+1)/n*360-180,yLatitude(y/n)],[(x+1)/n*360-180,yLatitude((y+1)/n)],[x/n*360-180,yLatitude((y+1)/n)]].map(([lon,lat])=>project(lat,lon));
   const clip=geometry.clipPolygon(tileRing,[[0,0],[state.wMm,0],[state.wMm,state.hMm],[0,state.hMm]]);
-  if(clip.length<3)return {data,vertices:0,omittedPolygons:0};
+  if(clip.length<3)return emptyTile();
   const [tileLeft,tileTop]=tileRing[0], [tileRight,tileBottom]=tileRing[2];
   const clippedTile=tileLeft<0||tileTop<0||tileRight>state.wMm||tileBottom>state.hMm;
   let vertices=0,omittedPolygons=0,buildingVertices=0;
@@ -289,15 +299,16 @@ export function decodeCityTile(bytes,{x,y,z},state,{neighborhood=false,cityBuild
   const majorRoads=['motorway','trunk','primary','secondary','tertiary'];
   const roadClasses=new Set(selected.minorRoads?[...majorRoads,'residential','service','unclassified']:majorRoads);
   const detail=printDetail(state);
-  const minDimension=blocksOnly?Math.max(detail.minDimension,1):MIN_DETAIL_MM;
-  const categories={...source.layers};
+  const withUrban=state.outputMode==='3d' && (blocksOnly||urbanFallback);
+  const urbanAreas=[],protectedParks=[];
   const urban=new Set(['residential','commercial','industrial','retail']);
-  if(blocksOnly)for(const name of source===tileSources[0]?['landuse']:['land'])categories[name]='urban';
+  const categories=withUrban&&source===tileSources[0]?{...source.layers,park:'green'}:source.layers;
   for(const [name,category] of Object.entries(categories)){
-    const urbanLayer=category==='urban';
-    if(urbanLayer?!selected.buildings:!selected[category] ||
+    const urbanLayer=withUrban && (name==='landuse'||name==='land');
+    const mask=withUrban && ['water','green','roads'].includes(category);
+    if(!urbanLayer && !mask && (!selected[category] ||
       (cityBuildings && (category!=='buildings'||blocksOnly)) ||
-      (category==='buildings' && !neighborhood && !cityBuildings))continue;
+      (category==='buildings' && !neighborhood && !cityBuildings)))continue;
     const layer=tile.layers[name];
     if(!layer)continue;
     // The tile grid and the print grid are both in Web Mercator. Project
@@ -306,11 +317,11 @@ export function decodeCityTile(bytes,{x,y,z},state,{neighborhood=false,cityBuild
     const mapRing=ring=>ring.map(({x,y})=>[tileLeft+x*sx,tileTop+y*sy]);
     for(let i=0;i<layer.length;i++){
       const feature=layer.feature(i),p=feature.properties,kind=p.class??p.kind;
+      const builtUp=urbanLayer && urban.has(kind);
       const roadClass=kind==='minor'?'residential':kind;
-      const road=category==='roads'?roadRecord([],roadClass,p.width):null;
+      const road=category==='roads'?roadRecord([],roadClass,p.width,p):null;
       if(road&&!roadClasses.has(roadClass))continue;
-      if(urbanLayer&&!urban.has(kind))continue;
-      if(category==='green'&&!['wood','grass','grassland','forest','park','garden','recreation_ground','meadow'].includes(kind))continue;
+      if(category==='green'&&name!=='park'&&!builtUp&&!['wood','grass','grassland','forest','park','garden','recreation_ground','meadow'].includes(kind))continue;
       if(category==='labels'){
         if(feature.type!==1 || !p.name)continue;
         const geo=feature.toGeoJSON(x,y,z).geometry;
@@ -325,9 +336,9 @@ export function decodeCityTile(bytes,{x,y,z},state,{neighborhood=false,cityBuild
         const [minX,minY,maxX,maxY]=feature.bbox();
         if(tileLeft+maxX*sx<0||tileTop+maxY*sy<0||tileLeft+minX*sx>state.wMm||tileTop+minY*sy>state.hMm)continue;
       }
-      if(feature.type===3 && ['buildings','urban','water','green'].includes(category)){
-        const building=category==='buildings'||urbanLayer;
-        const attributes=urbanLayer?{name:'Generalized urban area',height:{metres:9,estimated:true,source:'urban'},members:1}:building?tileBuilding(p):{};
+      if(feature.type===3 && ['buildings','water','green'].includes(category)){
+        const building=category==='buildings';
+        const attributes=building?tileBuilding(p):{};
         const polygons=classifyRings(feature.loadGeometry()).map(rings=>rings.map(mapRing))
           .filter(polygon=>!building||footprintArea(polygon)>=minArea);
         const kept=cityBuildings?polygons.map(polygon=>[polygon]):[polygons];
@@ -336,7 +347,8 @@ export function decodeCityTile(bytes,{x,y,z},state,{neighborhood=false,cityBuild
           if(!group.length)continue;
           const record={id:`${z}/${x}/${y}/${name}/${i}/${part}`,polygons:group,...attributes};
           const clipped=clipBuildings([record],clip,()=>{omittedPolygons++;});
-          data[key].push(...clipped);
+          const output=builtUp?urbanAreas:name==='park'?protectedParks:data[key];
+          output.push(...clipped);
           for(const item of clipped)for(const polygon of item.polygons)for(const ring of polygon){
             if(building)buildingVertices+=ring.length;else vertices+=ring.length;
           }
@@ -351,7 +363,7 @@ export function decodeCityTile(bytes,{x,y,z},state,{neighborhood=false,cityBuild
             const points=simplifyPolyline(segment,detail.tolerance);
             vertices+=points.length;
             if(category==='roads')data.roadLines.push({...road,points});
-            else data.waterLines.push(riverRecord(points,kind,p.width));
+            else data.waterLines.push(riverRecord(points,kind,p.width,p));
           }
         }
       }
@@ -359,8 +371,8 @@ export function decodeCityTile(bytes,{x,y,z},state,{neighborhood=false,cityBuild
     }
   }
   if(neighborhood||cityBuildings){
-    const prepared=prepareBuildingLod(data.buildings,{minArea:blocksOnly?Math.max(1,minArea):minArea,minDimension,tolerance:detail.tolerance,maxBuildings:4000}).buildings;
+    const prepared=prepareBuildingLod(data.buildings,{minArea,minDimension:MIN_DETAIL_MM,tolerance:detail.tolerance,maxBuildings:4000}).buildings;
     data.buildings=cityBuildings&&!blocksOnly&&state.outputMode!=='2d'?aggregateBuildingBlocks(prepared,detail):prepared;
   }
-  return {data,vertices,omittedPolygons};
+  return {data,urbanAreas,protectedParks,vertices,omittedPolygons};
 }

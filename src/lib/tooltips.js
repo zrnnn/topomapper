@@ -3,7 +3,10 @@ export function attachTooltips(bubble) {
   const options = {signal:lifetime.signal};
   let anchor, showTimer, leaveTimer;
 
-  const target = node => node instanceof Element ? node.closest('[data-tooltip]') : null;
+  function target(node) {
+    const control = node instanceof Element ? node.closest('[data-tooltip]') : null;
+    return control?.matches('select, input[type=color], details[open] > summary') ? null : control;
+  }
   function hide() {
     clearTimeout(showTimer);
     clearTimeout(leaveTimer);
@@ -17,7 +20,7 @@ export function attachTooltips(bubble) {
   }
 
   function show() {
-    if (!anchor?.getClientRects().length || document.querySelector('.workspace-activity[open]')) return hide();
+    if (!target(anchor)?.getClientRects().length || document.querySelector('.workspace-activity[open]')) return hide();
     const text = anchor.dataset.tooltip;
     bubble.textContent = [text, anchor.disabled ? anchor.dataset.tooltipDetail : ''].filter(Boolean).join(' ');
     bubble.hidden = false;
@@ -69,7 +72,7 @@ export function attachTooltips(bubble) {
     if (anchor?.contains(event.target)) hide();
   }, options);
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && anchor) hide();
+    if (event.key === 'Escape' || event.target.matches?.('select, input[type=color], summary')) hide();
   }, options);
   document.addEventListener('pointerdown', hide, {capture:true, ...options});
   document.addEventListener('scroll', hide, {capture:true, ...options});

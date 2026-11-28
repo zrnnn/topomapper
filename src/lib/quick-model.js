@@ -1,4 +1,4 @@
-import {modelInput,validateModelSettings,terrainReliefHeight,surfaceSections,modelColor,MATERIAL_INLAY_MM,BOTTOM_SKIN_MM} from './model.js';
+import {modelInput,validateModelSettings,terrainReliefHeight,surfaceSections,buildingMeshOptions,modelColor,MATERIAL_INLAY_MM,BOTTOM_SKIN_MM} from './model.js';
 import {buildTerrainMesh,terrainBand,manifoldMesh} from './mesh.js';
 import {buildBuildingMeshes} from './building-mesh.js';
 import {roadPoints} from './road-style.js';
@@ -55,7 +55,7 @@ export function buildQuickModel(engine,state,settings){
       add(drapedTop(solid),color);
     }
   }finally{owned.reverse().forEach(object=>object.delete());}
-  const buildings=settings.buildings?buildBuildingMeshes(s,input.buildings,{surface:terrain.surface,buildingScale:settings.buildingHeight/100,fallbackHeight:settings.fallbackHeight}):[];
+  const buildings=settings.buildings?buildBuildingMeshes(s,input.buildings,buildingMeshOptions(s,settings,terrain.surface)):[];
   const buildingColor=modelColor(settings,'buildings');
   for(const {mesh:building} of buildings){
     const roof=building.v.at(-1)[2];
@@ -66,5 +66,6 @@ export function buildQuickModel(engine,state,settings){
     }
     add(building,buildingColor);
   }
-  return {mesh,width:s.wMm,height:s.hMm,reliefHeight,triangles:mesh.t.length,counts:Object.fromEntries(['buildings','roads','water','green','rivers'].map(key=>[key,input[key].length])),landmarkCount:input.buildings.filter(b=>b.landmarkModel).length,buildingStats:input.buildingStats,narrowRoads:input.narrowRoads,settings:{...settings},previewOnly:true};
+  const meshSpacing=Math.max(terrain.surface.stepX,terrain.surface.stepY);
+  return {mesh,width:s.wMm,height:s.hMm,reliefHeight,meshSpacing,triangles:mesh.t.length,counts:Object.fromEntries(['buildings','roads','water','green','rivers'].map(key=>[key,input[key].length])),landmarkCount:input.buildings.filter(b=>b.landmarkModel).length,buildingStats:input.buildingStats,narrowRoads:input.narrowRoads,settings:{...settings},previewOnly:true};
 }

@@ -323,6 +323,8 @@ body:has(.workspace-activity[open]) :is(#generationPanel[data-state=loading],#mo
 .inspector-section > .control-help:last-child { margin-bottom:0; }
 .file-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
 .file-actions > button { min-width:0; padding-inline:6px; }
+.vector-options > div { display:grid; gap:4px; padding:8px 10px; }
+.vector-options .check-row { align-items:start; }
 .model-actions { display:grid; gap:5px; margin:14px 0; }
 .inspector-section > .model-adjustments { margin-bottom:0; }
 .model-download h3 { margin-top:0; color:var(--color-text); }
@@ -375,7 +377,7 @@ input[type=range]::-moz-range-progress,input[type=range]::-moz-range-thumb { bac
     display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px;
   }
   .studio-steps button { min-height:0; height:51px; padding:7px; }
-  .workflow-number { right:calc(50% - 19px); }
+  .workflow-number { right:calc(50% - 23px); }
   .sidebar {
     top:auto; left:var(--gutter); right:var(--gutter); bottom:calc(var(--mobile-dock) + var(--gutter));
     width:auto; height:39dvh; max-height:none; border-radius:15px;

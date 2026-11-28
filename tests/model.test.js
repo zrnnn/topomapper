@@ -117,8 +117,10 @@ test('A taller water layer takes the full inlay at a lower street crossing',asyn
 test('A clipped lake keeps its island and a shallow connected inlay on sloped relief',async()=>{
   const outline=[[0,20],[75,20],[75,80],[0,80],[0,20]];
   const island=[[36,43],[36,57],[49,57],[49,43],[36,43]];
+  const sliver=[[26,43],[26,57],[26.25,57],[26.25,43],[26,43]];
+  const channel=[[57,43],[57,57],[57.6,57],[57.6,43],[57,43]];
   const lake={...state,shape:'circle',hMm:100,osmData:{
-    waterAreas:[{polygons:[[outline,island]]}],greenAreas:[{polygons:[[outline]]}],
+    waterAreas:[{polygons:[[outline,island,sliver,channel]]}],greenAreas:[{polygons:[[outline]]}],
     waterLines:[[[20,35],[30,35]]],roadLines:[[[5,28],[98,28]]]
   }};
   const settings={...defaultModel(),width:100,base:7,resolution:40,buildings:false,green:true,rivers:true};
@@ -129,6 +131,8 @@ test('A clipped lake keeps its island and a shallow connected inlay on sloped re
   const solid=manifoldMesh(engine,water.mesh);
   try{
     assert.equal(solid.rayCast([40,50,0],[40,50,20]).length,0,'Island stays dry');
+    assert.equal(solid.rayCast([26.125,50,0],[26.125,50,20]).length,2,'Sub-print-width slit is sealed');
+    assert.equal(solid.rayCast([57.3,50,0],[57.3,50,20]).length,0,'Printable-width channel stays dry');
     const hits=solid.rayCast([30,50,0],[30,50,20]);
     assert.equal(hits.length,2);
     const {surface}=buildTerrainMesh(lake,{resolution:40,base:7,targetHeight:terrainReliefHeight(lake)});
@@ -275,11 +279,20 @@ test('Exported 3MF inlays stop 1 mm below the local surface and meet the ground 
   }
 });
 
-test('Print-detail terrain keeps its physical size and a single flat base inside a 300 mm portrait frame',async()=>{
-  const {meshResolution,buildTerrainMesh}=await import('../src/lib/mesh.js');
+test('Ultra scales the terrain grid and caps it for curved or layered models',async()=>{
+  const {meshResolution,buildTerrainMesh,ULTRA_MESH_RESOLUTION}=await import('../src/lib/mesh.js');
   const portrait={...state,shape:'rect',wMm:100,hMm:300};
-  assert.equal(meshResolution(portrait,600),600);
-  const flat=buildTerrainMesh(portrait,{resolution:600,targetHeight:0});
+  const resolution=ULTRA_MESH_RESOLUTION;
+  assert.equal(meshResolution(portrait,resolution),600);
+  assert.equal(meshResolution({...portrait,wMm:100,hMm:180},resolution),360);
+  assert.equal(meshResolution(portrait,resolution,{layered:true}),240);
+  assert.equal(meshResolution(portrait,resolution,{layered:true,layerPoints:22000}),160);
+  assert.equal(meshResolution(portrait,resolution,{layered:true,layerPoints:45000}),100);
+  assert.equal(meshResolution(portrait,160,{layered:true,layerPoints:45000}),100);
+  assert.equal(meshResolution({...portrait,shape:'circle',wMm:300},resolution),240);
+  const capped=buildTerrainMesh(portrait,{resolution,layered:true,targetHeight:10});
+  assert.equal(capped.surface.stepY,1.25);
+  const flat=buildTerrainMesh(portrait,{resolution,targetHeight:0});
   closed(flat);assert.ok(flat.t.length<25);
   assert.throws(()=>modelInput(portrait,{...defaultModel(),width:110}),/fit this frame/);
 });
@@ -311,12 +324,26 @@ test('Hillside roofs use the lowest local contact in both preview and 3MF',async
 
 test('Sub-layer building heights still respond to the multiplier and the fallback setting',async()=>{
   const tiny={...state,osmData:{buildings:[{id:'a',height:buildingHeight({}),polygons:[[ring]]}]}};
-  const settings={...defaultModel(),width:100,terrain:false,resolution:40,roads:false,water:false,fallbackHeight:2,buildingHeight:10};
+  const settings={...defaultModel(),width:100,terrain:false,resolution:40,roads:false,water:false,fallbackHeight:20,buildingHeight:10};
   const model=await buildModel(engine,tiny,settings);
   const roofs=model.parts.find(part=>part.name==='Buildings').mesh.v.map(v=>v[2]);
   const expected=settings.base+settings.fallbackHeight*.1*terrainReliefHeight(state)/state.terrainData.delta;
   assert.ok(Math.abs(Math.max(...roofs)-expected)<1e-5);
   assert.equal(defaultModel().buildingHeight,100);
+});
+
+test('Low buildings sit above default streets in preview and printable meshes',async()=>{
+  const {buildQuickModel}=await import('../src/lib/quick-model.js');
+  const low={...state,osmData:{buildings:[{id:'low',height:buildingHeight({height:'1'}),polygons:[[ring]]}],roadLines:[[[4,5],[90,5]]]}};
+  const settings={...defaultModel(),width:100,terrain:false,resolution:40,water:false};
+  const quick=buildQuickModel(engine,low,settings).mesh;
+  const previewTop=color=>Math.max(...quick.t.filter((_,i)=>quick.colors[i]===color).flat().map(i=>quick.v[i][2]));
+  const roof=previewTop('#DDA95E'), street=previewTop('#536C68');
+  assert.ok(roof>street);
+  const {parts}=await buildModel(engine,low,settings);
+  for(const [name,top] of [['Buildings',roof],['Roads',street]]){
+    assert.ok(Math.abs(Math.max(...parts.find(p=>p.name===name).mesh.v.map(v=>v[2]))-top)<1e-6);
+  }
 });
 
 test('Print-scale road filtering uses final print width and street adjustment',async()=>{

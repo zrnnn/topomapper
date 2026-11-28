@@ -2,7 +2,14 @@
 
 Create printable 2D maps and 3D landscape models from places around the world, directly in your browser.
 
-[Open Topomapper](https://zrnnn.github.io/topomapper/) · [Release 0.5.0](https://github.com/zrnnn/topomapper/releases/tag/v0.5.0)
+[Open Topomapper](https://zrnnn.github.io/topomapper/) · [Release 0.6.0](https://github.com/zrnnn/topomapper/releases/tag/v0.6.0)
+
+## What changed in 0.6.0?
+
+- Automatic loading targets 50% more elevation samples per axis and retains finer map outlines within its existing download allowance. The initial load and preview share a 4 minute 45 second budget.
+- Citywide 3D maps combine detailed OpenStreetMap buildings and vector footprints. Estimated blocks fill gaps in mapped built-up areas while staying clear of water, parks and major roads. The source summary identifies estimated blocks.
+- Short buildings rise slightly above the default street relief. Water inlays close gaps below the 0.4 mm print width and keep printable islands and channels. Underground roads and culverts are left out of 3D models.
+- SVG exports on a transparent canvas by default. SVG and DXF include a cut frame on request under **Export → Vector file options**. The workflow icons are larger, and mesh-quality help stays below the dropdown.
 
 ## What changed in 0.5.0?
 
@@ -24,7 +31,7 @@ Create printable 2D maps and 3D landscape models from places around the world, d
 ## What changed in 0.4.0?
 
 1. **Select the area and print size.** Both 2D and 3D use the chosen frame, up to 300 × 300 mm. The setup screen shows the real-world distance covered by 0.2 mm on your print.
-2. **Choose the output and layers.** For city buildings, leave the source on Automatic. Large city downloads continue in batches while time and data remain. Each completed batch is available for preview or export. For a mountain relief, select Terrain relief alone to start with the Print detail mesh setting.
+2. **Choose the output and layers.** For city buildings, leave the source on Automatic. Large city downloads continue in batches while time and data remain. Each completed batch is available for preview or export. For a mountain relief, select Terrain relief alone to start with Ultra mesh quality.
 3. **Preview and export.** Wait for the selected layers to finish for full coverage. If a provider times out, retry the missing layers or export what is ready. SVG and DXF keep editable vector layers. PNG combines visible layers into one image and records its physical print size. A 3MF keeps printable parts individually assignable to filaments.
 
 ## What changed in 0.3.5?
@@ -104,14 +111,14 @@ Use the switches for terrain, water, green areas, rivers, roads, smaller streets
 - Small selections use individual footprints from zoom 14 tiles when the frame fits in 16 tiles. Buildings, roads and other requested features share those tile downloads.
 - Cities use up to 24 coarser overview tiles for water, green areas and the road network. Building footprints use the highest suitable source level within a **256-tile** plan, normally zoom 13 for a wide city. The app reads batches of 32 with up to three requests in flight. Exact geographic tile size varies with latitude.
 - Successful tiles are retained when a request fails. The independent VersaTiles mirror can provide the same tile, or four smaller child tiles if its buildings start at a higher zoom. **Retry missing building tiles** resumes the missing coverage.
-- Prints retain larger buildings and landmarks and can combine compact clusters of small footprints into blocks. Very wide areas use mapped urban land-use areas when individual building tiles exceed the request ceiling. On wide 3D maps, local streets narrower than 0.4 mm at the final scale are skipped. Main streets stay visible with widths that reflect their road class. City buildings shorter than one 0.2 mm print layer are raised to that height.
+- Prints retain larger buildings and landmarks and can combine compact clusters of small footprints into blocks. Citywide 3D maps can also use mapped urban land-use areas to fill gaps. On wide 3D maps, local streets narrower than 0.4 mm at the final scale are skipped. Main streets stay visible with widths that reflect their road class.
 - The area and point budgets, tile download limits and overall operation deadlines protect the browser. If some coverage remains missing, export the available layers or retry. Expand **Loading details** to see what loaded.
 
 [OpenMapTiles vector tile schema](https://openmaptiles.org/docs/schema/) · [VersaTiles tilesets](https://docs.versatiles.org/basics/tilesets.html)
 
 For a landmark or a small city block with individually mapped building parts, try **Area → Data provider options → Detailed OpenStreetMap · Overpass**. Large detailed requests are tiled before download, with smaller child requests for individual sections that exceed service limits. A custom HTTPS endpoint or personal API key can be selected here.
 
-Elevation targets 0.5 mm sample spacing on neighborhood prints and 1 mm on cities. The source resolution and tile budget can lower the actual sample density. The 3D mesh quality control changes the modeled surface resolution.
+Elevation targets about 0.33 mm sample spacing on neighborhood prints and 0.67 mm on cities. The source resolution and tile memory budget can lower the actual sample density. Vector maps retain finer outlines within print-size and geometry limits. The 3D mesh quality control changes the modeled surface resolution.
 
 Successful geography responses are cached for up to 24 hours when browser storage is available. The in-memory cache is capped at 32 MiB and the persistent cache prunes to 64 MiB and 384 entries in batches. Retry reuses cached data wherever available. The overall loading deadline is five minutes, with a separate three-minute limit for printable-model preparation.
 
@@ -153,8 +160,10 @@ Choose **Continue to Export** or the **Export** tab.
 | Format | Purpose | Output |
 | --- | --- | --- |
 | PNG | Paper, posters and image editing | Raster image with physical size metadata. Defaults to about 300 DPI. The long edge can reach 5,000 px. |
-| SVG | Engraving, pen plotting and scalable artwork | Editable named layers, paths, stroke widths, text and optional embedded raster shading |
-| DXF | CAD and laser preparation | AutoCAD 2007 DXF with colored layers, closed outlines, millimetres and UTF-8 labels |
+| SVG | Engraving, pen plotting and scalable artwork | Transparent canvas, editable named layers, paths, stroke widths and text. Shaded Landscape embeds raster relief. |
+| DXF | CAD and laser preparation | AutoCAD 2007 DXF with colored outline layers, millimetres and UTF-8 labels |
+
+In **Export → Vector file options**, add a frame outline if you need a cut line or the full physical dimensions in CAD. You can also include the design background in SVG for artwork that uses it. PNG uses the design background for printing.
 
 In FreeCAD, enable text import if you want place names. In laser software, assign cut or engrave operations to the imported layers and check the frame size. When printing paper maps, use the intended scale rather than automatic page fitting.
 
@@ -163,6 +172,8 @@ In FreeCAD, enable text import if you want place names. In laser software, assig
 Choose **Landscape model** for terrain with map layers, **City block** for a flat base, **City overview** for a lighter whole-city model, or **Terrain study** for terrain alone.
 
 Set print width and mesh quality, then select terrain, buildings, streets, water areas, rivers and green areas. Open **Layer adjustments** and choose a layer to edit its percentages. Terrain and buildings have height controls. Streets and rivers have separate width and height controls, and water and green areas have surface-height controls. **100% terrain relief preserves the real terrain proportion at the chosen print width.** Base thickness, estimated building height and minimum building footprint are in **Advanced model settings**.
+
+**Mesh quality** offers Draft, Balanced, Fine and Ultra. Ultra uses a finer grid for rectangular terrain-only prints. Curved frames and models with additional layers use a capped grid to keep model preparation manageable. Model details reports the actual grid spacing in millimetres.
 
 A **quick preview** appears automatically and updates after you change settings. It uses separate surfaces and a lighter terrain mesh, avoiding expensive solid fusion while editing. Drag to orbit, scroll or use **− / +** to zoom, and choose **Reset view** to restore the camera.
 
@@ -182,11 +193,11 @@ In the 3D preview, open **Layer adjustments**, choose a layer, and set **Layer c
 
 Open the 3MF as a project in OrcaSlicer to load its embedded filament colors. The export includes the palette and part assignments without setting a printer model or process profile.
 
-In Bambu Studio, import the 3MF and expand **Topomapper** in the **Objects** list. Use the color import dialog to match the map palette to the loaded filaments. You can also assign each named part a filament, then slice and inspect the preview by filament. Colored features extend up to **1 mm vertically into the local terrain surface**. The depth follows hills and valleys. At least 0.2 mm of ground material covers the underside. Several parts can share a spool. The 3MF carries no printer profile. STL and OBJ use one fused surface. Water and green areas are raised surfaces, not automatically carved channels. Buildings use mapped height, then floor count × 3 metres, then your fallback height. Flat roofs use the lowest point where the footprint meets the modeled terrain. Building rise follows the model scale. At city scale, a rise below 0.2 mm is raised to one print layer. Terrain vertical scale and building exaggeration have separate controls; the model status reports the resulting elevation range in millimetres.
+In Bambu Studio, import the 3MF and expand **Topomapper** in the **Objects** list. Use the color import dialog to match the map palette to the loaded filaments. You can also assign each named part a filament, then slice and inspect the preview by filament. Colored features extend up to **1 mm vertically into the local terrain surface**. The depth follows hills and valleys. At least 0.2 mm of ground material covers the underside. Several parts can share a spool. Choose your printer and process profile in the slicer. STL and OBJ use one fused surface. Water and green areas are raised surfaces. Buildings use mapped height, then floor count × 3 metres, then your fallback height. Flat roofs use the lowest point where the footprint meets the modeled terrain. At the default scales, low buildings rise slightly above the street relief. Terrain and building height have separate controls. The model status reports the resulting elevation range in millimetres.
 
 Inspect scale, minimum features, supports and colors in your slicer. These are simplified cartographic models, not survey data or detailed architectural replicas.
 
-The 3D preview and export resolve water, green areas, rivers and streets into separate footprints before meshing. The highest selected surface takes priority where they meet. Water areas keep their holes and islands. The printable preview displays the outside of the fused model, and the 3MF preserves its individual inlay parts.
+The 3D preview and export resolve water, green areas, rivers and streets into separate footprints before meshing. The highest selected surface takes priority where they meet. The 3D water mask closes narrow gaps below 0.4 mm and keeps printable holes and islands. The printable preview displays the outside of the fused model, and the 3MF preserves its individual inlay parts.
 
 The layer loader uses 0.2 mm on the selected frame as its working detail floor for polygon dimensions and short line fragments. Long streams and roads survive even when they follow a single axis. The normal building area threshold is 0.25 mm², or 0.04 mm² in small neighbourhoods. For 3D, road and river widths use mapped widths when available and class estimates otherwise. Their printed lines are at least 0.4 mm wide, and 3D checks footprint dimensions at the final print size. On city maps, increasing **Streets → Width** or the print width can include more of the loaded local streets. The 2D editor has its own pen and laser stroke widths.
 
@@ -209,7 +220,7 @@ Water Areas includes lakes, reservoirs, ponds, basins, lagoons and bays. Rivers 
 
 City vector tiles include sea/ocean polygons. In detailed Overpass mode, coastal water is derived from directed shorelines, including same-edge crossings, multiple bays and island holes. Fully offshore frames without a shoreline cannot be inferred by that fallback. Incomplete or inconsistent source geometry may require a smaller selection.
 
-Other limits include 40–240 standard mesh subdivisions or up to 600 in rectangular Print detail, a 300 × 300 mm maximum print frame, 2,500 retained buildings, geometry-size limits, a five-minute area-generation budget and a separate three-minute printable-model preparation limit. Heavy layer selections can still exceed browser capacity. Building heights and map coverage vary by location.
+Other limits include 40–240 mesh subdivisions or up to 600 in Ultra for rectangular terrain-only prints, a 300 × 300 mm maximum print frame, 2,500 retained buildings, geometry-size limits and a 4-minute 45-second area-generation budget. Printable-model preparation has its own three-minute limit. Building heights and map coverage vary by location.
 
 ## Data, privacy and credits
 

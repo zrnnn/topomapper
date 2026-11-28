@@ -23,6 +23,7 @@ export function describeError(error, context='operation') {
     return {kind,title,message:technical||'No error details were returned.',action,technical};
   }
   if(/^check |use a value between|invalid setting/.test(lower))return {kind:'settings',title:'Check the model settings',message:raw,action:'Change the indicated field in 3D settings and prepare the model again.',technical:raw};
+  if(context==='export' && lower==='no visible features to export.')return {kind:'export',title:'The drawing is empty',message:raw,action:'Enable a layer with data in Preview or include a frame outline in Vector file options.',technical:raw};
   if(/png (encoding|rendering)/.test(lower))return {kind:'export',title:'PNG could not be saved',message:raw,action:'Choose a smaller PNG size in Export, or download the editable SVG.',technical:raw};
   if(/401|403/.test(lower))return {kind:'access',title:'The provider denied access',message:raw,action:'Check the personal API key in Shape and size or switch to the public services and retry.',technical:raw};
   if(/429|406|quota|rate.?limit/.test(lower))return {kind:'limit',title:'Provider request limit reached',message:raw,action:'Wait and retry missing layers, or choose another Overpass endpoint in Shape and size. Loaded layers are available for export.',technical:raw};

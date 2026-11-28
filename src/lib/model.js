@@ -1,11 +1,11 @@
-import {MAX_PRINT_MM,maxModelWidth} from './area-plan.js';
-import {buildTerrainMesh,terrainBand,manifoldMesh} from './mesh.js';
+import {MAX_PRINT_MM,MAX_MODEL_LINE_POINTS,maxModelWidth} from './area-plan.js';
+import {buildTerrainMesh,terrainBand,manifoldMesh,ULTRA_MESH_RESOLUTION} from './mesh.js';
 import {repairMeshSeams} from './mesh-seams.js';
 import {buildBuildingMeshes} from './building-mesh.js';
 import {clipBuildings,prepareBuildingLod,separateBuildingParts} from './buildings.js';
 import {createGeometry,ringBounds} from './geometry.js';
 import {batchProgress} from './operation-status.js';
-import {roadPoints} from './road-style.js';
+import {lineRings,roadPoints} from './road-style.js';
 import {metresPerPrintMm,printDetail,printedLineWidth,MIN_PRINT_WIDTH_MM} from './print-detail.js';
 
 export const MATERIAL_INLAY_MM = 1;
@@ -13,11 +13,11 @@ export const BOTTOM_SKIN_MM = 0.2;
 
 export const MODEL_LAYERS = {
   terrain:{label:'Terrain relief',color:'#D4D6C8',help:'100% preserves the terrain’s real proportions.',controls:[['relief','Vertical scale',10,500]]},
-  buildings:{label:'Buildings',color:'#DDA95E',help:'Scales mapped or estimated building heights.',controls:[['buildingHeight','Height',10,1000]]},
-  roads:{label:'Streets',color:'#536C68',help:'Widths follow the map scale and road class. Printed lines are at least 0.4 mm wide. On wide maps, local streets below that limit are omitted.',controls:[['roadWidth','Width',10,300],['roadHeight','Raise above terrain',10,300]]},
+  buildings:{label:'Buildings',color:'#DDA95E',help:'Scales mapped or estimated heights. At 100%, low buildings are raised slightly above the default street relief.',controls:[['buildingHeight','Height',10,1000]]},
+  roads:{label:'Streets',color:'#536C68',help:'Widths follow the map scale and road class. Printed lines are at least 0.4 mm wide. Tunnels and local streets too narrow for wide maps are omitted.',controls:[['roadWidth','Width',10,300],['roadHeight','Raise above terrain',10,300]]},
   water:{label:'Water areas',color:'#6A9EA9',help:'Changes the surface height of lakes and seas.',controls:[['waterHeight','Raise above terrain',10,300]]},
   green:{label:'Green areas',color:'#91AA85',help:'Changes the surface height of parks and other green areas.',controls:[['greenHeight','Raise above terrain',10,300]]},
-  rivers:{label:'Rivers',color:'#6A9EA9',help:'Widths follow the map scale, with a 0.4 mm minimum for printed lines.',controls:[['riverWidth','Width',10,300],['riverHeight','Raise above terrain',10,300]]}
+  rivers:{label:'Rivers',color:'#6A9EA9',help:'Widths follow the map scale, with a 0.4 mm minimum for printed lines. Culverts are omitted.',controls:[['riverWidth','Width',10,300],['riverHeight','Raise above terrain',10,300]]}
 };
 export function modelColor(settings,layer){
   const color=settings.colors?.[layer];
@@ -26,18 +26,19 @@ export function modelColor(settings,layer){
 const layerControls=Object.values(MODEL_LAYERS).flatMap(layer=>layer.controls);
 export const MODEL_SCALES=Object.fromEntries(layerControls.map(([key])=>[key,100]));
 
+const DEFAULT_STREET_RISE_MM=.5;
 export const MODEL_SURFACES = [
   {key:'green',name:'Green areas',height:'greenHeight',rise:.3},
   {key:'water',name:'Water',height:'waterHeight',rise:.3},
   {key:'rivers',name:'Rivers',height:'riverHeight',rise:.3,linear:true},
-  {key:'roads',name:'Roads',height:'roadHeight',rise:.5,linear:true}
+  {key:'roads',name:'Roads',height:'roadHeight',rise:DEFAULT_STREET_RISE_MM,linear:true}
 ];
 
 export const MODEL_PRESETS = {
   overview:{name:'City overview',description:'Whole-city relief with larger buildings. Draft mesh; streets off for faster modeling.',terrain:true,buildings:true,roads:false,water:true,green:false,rivers:false,resolution:40,minBuildingArea:.25},
   landscape:{name:'Landscape model',description:'Relief with buildings, streets and embossed water.',terrain:true,buildings:true,roads:true,water:true,green:false,rivers:false},
   city:{name:'City block',description:'A flat architectural base with buildings and street context.',terrain:false,buildings:true,roads:true,water:true,green:true,rivers:false},
-  relief:{name:'Terrain study',description:'A clean terrain relief with no architectural overlays.',terrain:true,buildings:false,roads:false,water:false,green:false,rivers:false}
+  relief:{name:'Terrain study',description:'Terrain relief at Ultra quality.',terrain:true,buildings:false,roads:false,water:false,green:false,rivers:false,resolution:ULTRA_MESH_RESOLUTION}
 };
 const DEFAULT_PRINT_WIDTH=200;
 export const defaultModel = () => ({...MODEL_PRESETS.landscape,...MODEL_SCALES,preset:'landscape',width:DEFAULT_PRINT_WIDTH,resolution:100,base:2,fallbackHeight:9,minBuildingArea:.8,format:'3mf'});
@@ -73,6 +74,7 @@ export function modelInput(state, settings) {
   const detail=printDetail(state,settings.width);
   let narrowRoads=0;
   const lines=(records,layer,percent)=>(records||[]).flatMap(line=>{
+    if(line.underground)return [];
     const widthMm=printedLineWidth(line,layer,detail,percent);
     if(!widthMm){narrowRoads++;return [];}
     const path=roadPoints(line).map(([x,y])=>[x*scale,y*scale]);
@@ -81,14 +83,15 @@ export function modelInput(state, settings) {
   const areas=records=>filterMinDimension(clipBuildings(scaleRecords(records,scale),shape),MIN_PRINT_WIDTH_MM);
   const buildingLod=prepareBuildingLod(settings.buildings?clipBuildings(scaleRecords(state.osmData?.buildings?.filter(b=>!b.hide3d),scale),shape):[],{minArea:settings.minBuildingArea,minDimension:detail.minDimension,tolerance:detail.tolerance,maxBuildings:2500});
   const roads=settings.roads?lines(state.osmData?.roadLines,'roads',settings.roadWidth):[];
-  return {state:scaled,buildings:separateBuildingParts(buildingLod.buildings,scaled.wMm,scaled.hMm),buildingStats:buildingLod.stats,narrowRoads,
+  const urbanBlocks=buildingLod.buildings.filter(building=>building.detailSource==='urban').length;
+  return {state:scaled,buildings:separateBuildingParts(buildingLod.buildings,scaled.wMm,scaled.hMm),buildingStats:{...buildingLod.stats,urbanBlocks},narrowRoads,
     water:settings.water?areas(state.osmData?.waterAreas):[],green:settings.green?areas(state.osmData?.greenAreas):[],
     roads,rivers:settings.rivers?lines(state.osmData?.waterLines,'rivers',settings.riverWidth):[]};
 }
 export function validateModelSettings(s) {
-  if(s.resolution>240 && s.resolution!==600)throw new Error('Check mesh quality: select a listed mesh setting.');
+  if(s.resolution>240 && s.resolution!==ULTRA_MESH_RESOLUTION)throw new Error('Check mesh quality: select a listed mesh setting.');
   const scales=layerControls.map(([key,,min,max])=>[key,min,max]);
-  for(const [key,min,max] of [['width',50,MAX_PRINT_MM],['resolution',40,600],['base',1,10],['fallbackHeight',1,100],['minBuildingArea',0,20],...scales]) {
+  for(const [key,min,max] of [['width',50,MAX_PRINT_MM],['resolution',40,ULTRA_MESH_RESOLUTION],['base',1,10],['fallbackHeight',1,100],['minBuildingArea',0,20],...scales]) {
     if(!Number.isFinite(s[key])||s[key]<min||s[key]>max) throw new Error(`Check ${key}: use a value between ${min} and ${max}.`);
   }
 }
@@ -102,30 +105,9 @@ export function surfaceRise(surface,state,settings){
   return surface.rise*Math.max(state.wMm,state.hMm)/DEFAULT_PRINT_WIDTH*settings[surface.height]/100;
 }
 
-export function lineRings(lines,{joinSegments}={}) {
-  const rings=[];
-  const joins=new Set();
-  for(const {points:line,widthMm} of lines) {
-    const radius=widthMm/2;
-    for(let i=1;i<line.length;i++) {
-      const a=line[i-1],b=line[i],dx=b[0]-a[0],dy=b[1]-a[1],length=Math.hypot(dx,dy);
-      if(length<1e-5)continue;
-      const nx=-dy/length*radius,ny=dx/length*radius;
-      rings.push([[a[0]-nx,a[1]-ny],[b[0]-nx,b[1]-ny],[b[0]+nx,b[1]+ny],[a[0]+nx,a[1]+ny]]);
-    }
-    // Keep the chord error of round joins below 0.05 mm at every road width.
-    const segments=joinSegments??Math.max(8,Math.ceil(Math.PI/Math.acos(1-.05/radius)));
-    for(const [x,y] of line){
-      const key=x+','+y+','+radius;
-      if(joins.has(key))continue;
-      joins.add(key);
-      rings.push(Array.from({length:segments},(_,i)=>{
-        const angle=2*Math.PI*i/segments;
-        return [x+radius*Math.cos(angle),y+radius*Math.sin(angle)];
-      }));
-    }
-  }
-  return rings;
+export function buildingMeshOptions(state,settings,surface){
+  return {surface,buildingScale:settings.buildingHeight/100,fallbackHeight:settings.fallbackHeight,
+    minimumHeight:DEFAULT_STREET_RISE_MM*1.25*Math.max(state.wMm,state.hMm)/DEFAULT_PRINT_WIDTH};
 }
 
 // Partition the map in plan view before making solids. The tallest surface
@@ -142,7 +124,15 @@ export function surfaceSections(engine,input,settings,keep,{joinSegments}={}){
   const result=[];
   let covered;
   for(const [i,layer] of layers.entries()){
-    const section=keep(new engine.CrossSection(layer.rings,'NonZero'));
+    let section=keep(new engine.CrossSection(layer.rings,'NonZero'));
+    if(layer.key==='water'){
+      // Close gaps narrower than a printed line in the unioned water mask.
+      // Retain the original shoreline and keep wider islands and channels.
+      const radius=MIN_PRINT_WIDTH_MM/2;
+      const expanded=keep(section.offset(radius,'Round',2,12));
+      const closed=keep(expanded.offset(-radius,'Round',2,12));
+      section=keep(section.add(closed));
+    }
     const clipped=keep(section.intersect(inset));
     const visible=covered?keep(clipped.subtract(covered)):clipped;
     if(!visible.isEmpty())result.push({...layer,section:visible,color:modelColor(settings,layer.key)});
@@ -199,18 +189,20 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
   const input=modelInput(state,settings), s=input.state;
   const reliefHeight=terrainReliefHeight(s,settings.relief);
   const areaRecords=[...(settings.buildings?input.buildings:[]),...(settings.water?input.water:[]),...(settings.green?input.green:[])];
-  let points=0;for(const record of areaRecords)for(const polygon of record.polygons)for(const ring of polygon){points+=ring.length;if(points>150000)throw new Error('Area geometry exceeds 150,000 points. Select a smaller area or disable buildings / area layers.');}
-  if((settings.roads?input.roads:[]).reduce((n,line)=>n+roadPoints(line).length,0)+(settings.rivers?input.rivers:[]).reduce((n,line)=>n+roadPoints(line).length,0)>40000) throw new Error('Street/river geometry is too large for browser modeling. Select a smaller area or disable those layers.');
+  let areaPoints=0;for(const record of areaRecords)for(const polygon of record.polygons)for(const ring of polygon){areaPoints+=ring.length;if(areaPoints>150000)throw new Error('Area geometry exceeds 150,000 points. Select a smaller area or disable buildings / area layers.');}
+  const linePoints=[...input.roads,...input.rivers].reduce((n,line)=>n+roadPoints(line).length,0);
+  if(linePoints>MAX_MODEL_LINE_POINTS)throw new Error('Street/river geometry is too large for browser modeling. Select a smaller area or disable those layers.');
   const {Manifold,CrossSection}=engine, owned=[];
   const keep=object=>{owned.push(object);return object;};
   const colored=(solid,color)=>{const c=rgb(color);return keep(solid.setProperties(3,(p)=>{p[0]=c[0];p[1]=c[1];p[2]=c[2];}));};
   const fromMesh=mesh=>keep(manifoldMesh(engine,mesh));
   const counts={buildings:settings.buildings?input.buildings.length:0,roads:settings.roads?input.roads.length:0,water:settings.water?input.water.length:0,green:settings.green?input.green.length:0,rivers:settings.rivers?input.rivers.length:0};
+  const layered=Object.values(counts).some(Boolean);
   try {
     progress({percent:8,detail:'Meshing terrain and base'});
-    const terrainMesh=buildTerrainMesh(s,{resolution:settings.resolution,targetHeight:reliefHeight,base:settings.base});
+    const terrainMesh=buildTerrainMesh(s,{resolution:settings.resolution,targetHeight:reliefHeight,base:settings.base,layered,layerPoints:areaPoints+linePoints});
     const rawTerrain=fromMesh(terrainMesh);
-    const terrain=settings.resolution===600&&!Object.values(counts).some(Boolean)?keep(rawTerrain.simplify(.035)):rawTerrain;
+    const terrain=settings.resolution===ULTRA_MESH_RESOLUTION&&!layered?keep(rawTerrain.simplify(.035)):rawTerrain;
     if(terrain.status()!=='NoError') throw new Error('Terrain mesh validation failed. Try a different mesh quality.');
     const flat=reliefHeight===0;
     const flatBottom=Math.max(BOTTOM_SKIN_MM,settings.base-MATERIAL_INLAY_MM);
@@ -243,7 +235,7 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
     let buildingInlay,buildingBody,socketBand;
     if(settings.buildings) {
       progress({percent:62,detail:`Extruding ${input.buildings.length} building footprints`});
-      const buildingOptions={surface:terrainMesh.surface,buildingScale:settings.buildingHeight/100,fallbackHeight:settings.fallbackHeight};
+      const buildingOptions=buildingMeshOptions(s,settings,terrainMesh.surface);
       const buildings=buildBuildingMeshes(s,input.buildings,buildingOptions);
       const buildingSolids = [];
       const started=performance.now();
@@ -353,7 +345,8 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
       if (state.mapSource?.includes('VersaTiles')) credits.push('VersaTiles / Shortbread');
     }
     if(landmarkCredits.size)credits.push('3D Model Repository · '+[...landmarkCredits].join(' · '));
-    const result={mesh,parts,credits:credits.filter(Boolean).join(' · '),landmarkCount,landmarkFallbacks,counts,buildingStats:input.buildingStats,narrowRoads:input.narrowRoads,width:s.wMm,height:s.hMm,reliefHeight,triangles:mesh.t.length,volume,settings:{...settings},precisionWarning};
+    const meshSpacing=Math.max(terrainMesh.surface.stepX,terrainMesh.surface.stepY);
+    const result={mesh,parts,credits:credits.filter(Boolean).join(' · '),landmarkCount,landmarkFallbacks,counts,buildingStats:input.buildingStats,narrowRoads:input.narrowRoads,width:s.wMm,height:s.hMm,reliefHeight,meshSpacing,triangles:mesh.t.length,volume,settings:{...settings},precisionWarning};
     progress({percent:100,detail:`Ready · ${mesh.t.length.toLocaleString()} triangles`});
     return result;
   } finally { owned.reverse().forEach(object=>object.delete()); }

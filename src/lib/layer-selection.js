@@ -1,5 +1,5 @@
 import {selectionPolicy} from './selection-policy.js';
-import {metresPerPrintMm} from './print-detail.js';
+import {metresPerPrintMm,MIN_PRINT_WIDTH_MM} from './print-detail.js';
 
 export const LAYER_CHOICES=[
   ['terrain','Terrain relief','Elevation, shading and contour lines'],
@@ -43,7 +43,7 @@ export function layerWarning(bounds,mode,layers,width=200){
   const metres=metresPerPrintMm(bounds,width);
   if(metres<18&&!policy.overviewRecommended)return '';
   const messages=[];
-  if(layers.buildings)messages.push('Larger buildings are kept. Dense groups of small footprints may become single blocks.');
-  if(mode==='3d'&&layers.roads)messages.push('Streets below 0.5 mm on the print are skipped.');
+  if(layers.buildings)messages.push(mode==='3d'?'Mapped buildings take priority. Built-up areas may use estimated blocks where individual footprints are sparse.':'City-scale maps retain a limited number of mapped building footprints.');
+  if(mode==='3d'&&layers.roads&&layers.minorRoads)messages.push(`Smaller streets below ${MIN_PRINT_WIDTH_MM} mm on the print may be skipped.`);
   return messages.length?`City-scale detail · 1 mm covers about ${Math.round(metres)} m. ${messages.join(' ')}`:'';
 }

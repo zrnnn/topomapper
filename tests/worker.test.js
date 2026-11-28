@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {runWorker,disposeWorkers} from '../src/lib/worker-client.js';
+import {packPrintableMeshes,unpackPrintableMeshes} from '../src/lib/mesh-transfer.js';
+
+test('Printable worker buffers preserve indexed coordinates and share the terrain-only mesh',()=>{
+  const mesh={v:[[0,0,0],[1.23456789012,0,0],[1,2,3]],t:[[0,1,2]],colors:['#618D60'],precisionWarning:false};
+  const transfers=[];
+  const packed=packPrintableMeshes({mesh,parts:[{mesh,name:'Terrain'}]},transfers);
+  assert.equal(transfers.length,2);
+  const delivered=structuredClone(packed,{transfer:transfers});
+  const unpacked=unpackPrintableMeshes(delivered);
+  assert.deepEqual(unpacked.mesh,mesh);
+  assert.equal(unpacked.parts[0].mesh,unpacked.mesh);
+  const partOnly=unpackPrintableMeshes({parts:delivered.parts});
+  assert.deepEqual(partOnly.parts[0].mesh,mesh);
+});
 
 test('Worker completion, cancellation and startup failures release resources', async t => {
   let instance;

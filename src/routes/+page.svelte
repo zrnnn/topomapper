@@ -23,6 +23,7 @@
   import { describeError } from '$lib/operation-status';
   import { DESIGN_PRESETS } from '$lib/presets';
   import { MODEL_PRESETS,MODEL_LAYERS } from '$lib/model';
+  import { ULTRA_MESH_RESOLUTION } from '$lib/mesh';
   import WorkflowChrome from '$lib/WorkflowChrome.svelte';
   import {LAYER_CHOICES} from '$lib/layer-selection.js';
   import {attachTooltips} from '$lib/tooltips.js';
@@ -86,7 +87,7 @@
 <nav class="studio-steps" aria-label="Map workflow">
   {#each steps as [key,label,Icon,help],i}
     <button type="button" data-workspace-step={key} aria-label={label} data-tooltip={label+' · '+help} aria-current={i===0?'step':undefined} disabled={i>0}>
-      <svelte:component this={Icon} size={22} strokeWidth={1.8} aria-hidden="true" />
+      <svelte:component this={Icon} size={27.5} strokeWidth={1.8} aria-hidden="true" />
       <span class="workflow-number" aria-hidden="true">{i+1}</span>
     </button>
   {/each}
@@ -274,7 +275,14 @@
               <button id="btnSVG" class="btn-secondary" data-tooltip="Editable paths, strokes, and fills for drawing tools.">Download SVG</button>
               <button id="btnDXF" class="btn-main" data-tooltip="Editable outlines and named layers for CAD and laser cutting.">Download DXF</button>
             </div>
-            <p class="control-help">Editable files for engraving, plotting, and CAD.</p>
+            <p class="control-help">SVG uses a transparent canvas by default. DXF contains editable outlines in millimetres.</p>
+            <details class="studio-details vector-options">
+              <summary>Vector file options</summary>
+              <div>
+                <label class="check-row"><input type="checkbox" id="vectorFrame"> Include a frame outline in SVG and DXF</label>
+                <label class="check-row"><input type="checkbox" id="svgBackground"> Include the design background in SVG</label>
+              </div>
+            </details>
           </section>
           <section class="inspector-section" aria-labelledby="printImageHeading">
             <h3 id="printImageHeading" class="inspector-heading">Print image</h3>
@@ -611,8 +619,17 @@
             <div class="model-preset-grid">{#each Object.entries(MODEL_PRESETS) as [key,preset]}<button class="preset-card" data-model-preset={key} aria-pressed={key==='landscape'}><strong>{preset.name}</strong><small>{preset.description}</small></button>{/each}</div>
             <div class="input-grid">
               <div><label class="ui-label" for="model-width">Print width (mm)</label><input id="model-width" type="number" min="50" max="300" value="200" data-tooltip="Scales the whole model while keeping its proportions."></div>
-              <div><label class="ui-label" for="model-resolution">Mesh quality</label><select id="model-resolution" data-tooltip="Finer meshes take longer to prepare. Print detail targets 0.5 mm spacing."><option value="40">Draft · 40</option><option value="100">Balanced · 100</option><option value="160">Fine · 160</option><option value="240">Ultra · 240</option><option value="600">Print detail</option></select></div>
+              <div>
+                <label class="ui-label" for="model-resolution">Mesh quality</label>
+                <select id="model-resolution" aria-describedby="modelResolutionHelp">
+                  <option value="40">Draft</option>
+                  <option value="100">Balanced</option>
+                  <option value="160">Fine</option>
+                  <option value={ULTRA_MESH_RESOLUTION}>Ultra</option>
+                </select>
+              </div>
             </div>
+            <p class="control-help" id="modelResolutionHelp">Ultra adds terrain detail. Curved frames and dense layers can limit mesh quality.</p>
           </section>
           <section class="inspector-section" aria-labelledby="modelLayersHeading">
             <h3 id="modelLayersHeading" class="inspector-heading">Map layers</h3>
@@ -626,7 +643,7 @@
               </select>
               <div class="model-color-control">
                 <label class="ui-label" for="model-layer-color">Layer color</label>
-                <input id="model-layer-color" type="color" value={MODEL_LAYERS.terrain.color} aria-describedby="model-layer-color-help" data-tooltip="Matching colors share a filament slot in 3MF.">
+                <input id="model-layer-color" type="color" value={MODEL_LAYERS.terrain.color} aria-describedby="model-layer-color-help">
               </div>
               <p id="model-layer-color-help" class="control-help">Used in the 3D preview and 3MF export.</p>
               {#each Object.entries(MODEL_LAYERS) as [layerKey,layer]}

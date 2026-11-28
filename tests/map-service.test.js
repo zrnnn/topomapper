@@ -12,6 +12,7 @@ test('Third provider works and successful provider is reused for subsequent sect
 test('Server timeout leaves room for transfer and fallback requests',()=>{
   assert.ok(MAP_REQUEST_TIMEOUT_MS>MAP_QUERY_TIMEOUT_SECONDS*1000);
   assert.ok(MAP_TOTAL_TIMEOUT_MS>MAP_REQUEST_TIMEOUT_MS*2);
+  assert.ok(MAP_TOTAL_TIMEOUT_MS<300000);
 });
 test('Progress describes mirror selection and actual downloaded bytes',async()=>{
   const progress=[];let calls=0;

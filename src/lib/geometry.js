@@ -40,13 +40,13 @@ export function createGeometry(state) {
       return (h00*(1-dr)*(1-dc) + h01*(1-dr)*dc + h10*dr*(1-dc) + h11*dr*dc);
     }
 
-    function isInShape(x, y) {
+    function isInShape(x, y, hexagon) {
       if(['rect','din_l','din_p','sq'].includes(state.shape)) return true;
       const dx = x - state.wMm / 2;
       const dy = y - state.hMm / 2;
       if(state.shape === 'circle') return (dx*dx + dy*dy) <= (state.wMm/2) ** 2;
       if(state.shape !== 'hex') return true;
-      const poly = getClipPolygon();
+      const poly = hexagon ?? getClipPolygon();
       return poly.every((a, i) => { const b = poly[(i + 1) % poly.length]; return (b[0]-a[0])*(y-a[1])-(b[1]-a[1])*(x-a[0]) >= -1e-8; });
     }
 
@@ -68,13 +68,14 @@ export function createGeometry(state) {
     function getShapeHeightRange() {
       if(!state.terrainData) return null;
       const { rows, cols, h, min, delta } = state.terrainData;
+      const hexagon=state.shape==='hex'?getClipPolygon():undefined;
       let minZ = Infinity;
       let maxZ = -Infinity;
       for(let r=0; r<rows; r++) {
         const y = (r / (rows - 1)) * state.hMm;
         for(let c=0; c<cols; c++) {
           const x = (c / (cols - 1)) * state.wMm;
-          if(!isInShape(x, y)) continue;
+          if(!isInShape(x, y, hexagon)) continue;
           const z = min + h[r * cols + c];
           if(z < minZ) minZ = z;
           if(z > maxZ) maxZ = z;

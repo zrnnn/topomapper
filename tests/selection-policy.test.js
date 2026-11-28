@@ -12,5 +12,6 @@ test('Area policy protects dense 3D buildings before 2D buildings',()=>{
 test('Whole-city policy excludes minor roads and reduces the display budget',()=>{
   const policy=selectionPolicy(boundsForKm2(50),'2d');
   assert.equal(policy.minorRoadsRecommended,false);
-  assert.equal(policy.maxMapPoints,60000);
+  assert.equal(policy.maxMapPoints,90000);
+  assert.equal(selectionPolicy(boundsForKm2(2),'3d').maxMapPoints,140000);
 });

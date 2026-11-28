@@ -42,12 +42,16 @@ test('Stage failures preserve earlier bounded data; a retry reuses completed geo
 test('An oversized later layer never escapes into the published map',async()=>{
   const city=emptyMapData();
   city.waterAreas=[{polygons:[[[[0,0],[20,0],[20,20],[0,20],[0,0]]]]}];
-  city.roadLines=Array.from({length:31000},()=>({points:[[0,0],[1,1]],scale:1}));
+  city.roadLines=Array.from({length:46000},()=>({points:[[0,0],[1,1]],scale:1}));
   const snapshots=[];
   const result=await loadMapLayers({...state,cityOverview:true},{cityLoader:async()=>({data:city,tiles:4,source:'fixture'}),progress:p=>{if(p.snapshot)snapshots.push(p.snapshot);}});
   assert.match(result.status.error,/budget/);
   assert.equal(result.data.waterAreas.length,1);assert.equal(result.data.roadLines.length,0);
-  for(const snapshot of snapshots)assert.ok(countMapPoints(snapshot.data)<=60000);
+  for(const snapshot of snapshots)assert.ok(countMapPoints(snapshot.data)<=90000);
+  const model=await loadMapLayers({...state,outputMode:'3d',cityOverview:true},{cityLoader:async()=>({data:city,tiles:4,source:'fixture'})});
+  assert.equal(model.data.waterAreas.length,1);
+  assert.equal(countMapPoints({roadLines:model.data.roadLines}),35000);
+  assert.ok(model.status.completed.includes('roads'));
 });
 test('Quick 3D previews retain dimensions and relief but cannot be exported as printable solids',async()=>{
   const settings={...defaultModel(),buildings:false,roads:false,water:false};
@@ -300,7 +304,7 @@ test('Long roads and rivers are clipped to the frame before simplification and b
 
 test('Dense buildings fit the remaining point budget without simplifying completed roads',async()=>{
   const area={...state,wMm:50,hMm:50,loadLayers:{water:false,green:false,labels:false,rivers:false,roads:true,buildings:true}};
-  const road={roadClass:'primary',points:Array.from({length:5000},(_,i)=>[i/100,25+(i%2)*.35])};
+  const road={roadClass:'primary',points:Array.from({length:13000},(_,i)=>[i*50/12999,25+(i%2)*.35])};
   const ring=[[1,1],[3,1],[3,3],[1,3],[1,1]];
   const buildings=Array.from({length:2500},(_,i)=>({id:String(i),polygons:[[ring]]}));
   const previous={data:{...emptyMapData(),roadLines:[road]},status:{completed:['roads'],source:'fixture'}};

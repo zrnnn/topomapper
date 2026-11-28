@@ -6,6 +6,7 @@ import {parseMapStage,buildOverpassQuery,mapProjection,emptyMapData} from '../sr
 import {addNYCHeights,useNYCHeights} from '../src/lib/nyc-buildings.js';
 import {personalEndpoint,keyedProviders,regionalEndpoint} from '../src/lib/map-providers.js';
 import {loadMapLayers} from '../src/lib/map-pipeline.js';
+import polygonClipping from 'polygon-clipping';
 
 const state={wMm:200,hMm:140,shape:'rect',renderBbox:{sw:{lat:40.7474,lng:-73.9865},ne:{lat:40.7489,lng:-73.9848}},
   cityOverview:false,outputMode:'3d',loadLayers:{buildings:true,roads:false,water:false,rivers:false,green:false,labels:false},mapFeatures:{buildings:{minArea:0}}};
@@ -73,17 +74,27 @@ test('A complete bounded local OpenStreetMap building response needs no footprin
   assert.equal(result.data.buildings[0].height.metres,27);
 });
 
-test('City tiles fill around mapped buildings and a failed tile request leaves usable partial coverage',async()=>{
+test('City footprints load alongside detailed buildings and either source can supply partial coverage',async()=>{
   const city={...state,outputMode:'2d',cityOverview:true,renderBbox:{sw:{lat:40.71,lng:-74.02},ne:{lat:40.77,lng:-73.95}}};
   const raw=feature(6,{building:'stadium',height:'30'});
   const project=mapProjection(city);
   const tileCopy={id:'tile copy',polygons:[[raw.geometry.map(({lat,lon})=>project(lat,lon))]]};
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  let tilesStarted=false;
   const options={request:async query=>{
     assert.match(query,/wikidata/);
     assert.match(query,/out geom 301;/);
+    started.resolve();
+    await release.promise;
     return {elements:[raw]};
   }};
-  const partial=await loadMapLayers(city,{...options,cityLoader:async()=>{throw Error('HTTP 502');}});
+  const pending=loadMapLayers(city,{...options,cityLoader:async()=>{tilesStarted=true;throw Error('HTTP 502');}});
+  try{
+    await started.promise;
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.ok(tilesStarted,'City tiles must start before the detailed request returns');
+  }finally{release.resolve();}
+  const partial=await pending;
   assert.equal(partial.data.buildings.length,1);
   assert.equal(partial.status.loaded,true);
   assert.deepEqual(partial.status.completed,[]);
@@ -105,6 +116,41 @@ test('Regional routing checks the entire frame and each global key stays on its 
     assert.equal(url.hostname,new URL(template).hostname);assert.equal(url.search,'');assert.match(url.pathname,/demo%2F%3F%23/);
     assert.equal(personalEndpoint(name,''),null);
   }
+});
+
+test('Missing city footprints get bounded 3D blocks without covering parks, water, or mapped buildings',async()=>{
+  const city={...state,wMm:100,hMm:100,cityOverview:true,
+    renderBbox:{sw:{lat:52.4,lng:13.2},ne:{lat:52.6,lng:13.6}}};
+  const measured={id:'measured',polygons:[[rect(10,10,3,3)]],height:{metres:30,source:'tile'}};
+  const park={polygons:[[rect(18,8,10,30)]]},water={polygons:[[rect(35,8,10,30)]]};
+  const roads=[{roadClass:'primary',points:[[10,22],[50,22]]}];
+  const urbanAreas=[{polygons:[[rect(8,8,42,30)]]}];
+  const cityLoader=async(_state,{cityBuildings,urbanFallback})=>{
+    if(cityBuildings)throw new Error('Footprint tiles unavailable');
+    assert.ok(urbanFallback);
+    return {data:{...emptyMapData(),waterAreas:[water],greenAreas:[park],roadLines:roads},urbanAreas,source:'Vector fixture'};
+  };
+  const options={cityLoader,request:async()=>{throw new Error('Provider unavailable');}};
+  const partial=await loadMapLayers(city,options);
+  assert.ok(partial.status.urbanBlocks>0);
+  assert.equal(partial.status.loaded,true);
+  assert.match(partial.status.error,/Footprint tiles unavailable/);
+  const retry=await loadMapLayers(city,{...options,previous:partial,cityLoader:async(s,p)=>p.cityBuildings?
+    {data:{...emptyMapData(),buildings:[measured]},tiles:1,source:'Vector fixture'}:cityLoader(s,p)});
+  const estimates=retry.data.buildings.filter(b=>b.detailSource==='urban');
+  assert.ok(estimates.length>0&&estimates.length<partial.status.urbanBlocks);
+  assert.deepEqual(retry.status.completed,['buildings']);
+  assert.deepEqual(retry.data.waterAreas,[]);
+  assert.deepEqual(retry.data.greenAreas,[]);
+  const corridor={polygons:[[rect(10,21.8,40,.4)]]};
+  for(const block of estimates)for(const protectedArea of [park,water,measured,corridor]){
+    assert.equal(polygonClipping.intersection(block.polygons,protectedArea.polygons).length,0);
+  }
+  const flat=await loadMapLayers({...city,outputMode:'2d'},{...options,cityLoader:async(_s,p)=>{
+    assert.ok(p.cityBuildings);
+    return {data:{...emptyMapData(),buildings:[measured]},tiles:1,source:'Vector fixture'};
+  }});
+  assert.deepEqual(flat.data.buildings.map(b=>b.id),['measured']);
 });
 
 test('A compact cluster aggregates at city scale while a tall building stays individual',async()=>{

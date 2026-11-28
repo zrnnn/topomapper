@@ -84,8 +84,8 @@ export function parseMapStage(elements,state,stage){
         if(points.length>=2){
           if(coast)coasts.push(points);
           else for(const segment of geometry.clipPolylineToPolygon(points,frame)){
-            if(road)data.roadLines.push(roadRecord(segment,t.highway,t.width));
-            else data.waterLines.push(riverRecord(segment,t.waterway,t.width));
+            if(road)data.roadLines.push(roadRecord(segment,t.highway,t.width,t));
+            else data.waterLines.push(riverRecord(segment,t.waterway,t.width,t));
           }
         }
         points=[];

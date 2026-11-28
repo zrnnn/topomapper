@@ -6,12 +6,13 @@ import {MAP_PROVIDERS,requestMapData,isCompleteMapResponse} from './map-service.
 import {mapFailure} from './data-budget.js';
 import {cachedBytes,cacheBytes} from './data-cache.js';
 import {createMapTileSession,loadMapTiles} from './map-tiles.js';
-import {MIN_DETAIL_MM,printPointBudget,detailPlan} from './area-plan.js';
+import {MIN_DETAIL_MM,MAX_MODEL_LINE_POINTS,printPointBudget,detailPlan} from './area-plan.js';
 import {selectionPolicy} from './selection-policy.js';
 import {applyMapPointBudget,countMapPoints} from './map-lod.js';
 import {loadCityTiles,vectorTilePlan} from './city-tiles.js';
 import {printDetail} from './print-detail.js';
 import {limitCityFootprints,mergeBuildingFootprints,prepareBuildingLod} from './buildings.js';
+import {buildUrbanBlocks} from './urban-blocks.js';
 import {requestedStages,filterSelectedLayers,selectedLayers,incompleteMapLayers} from './layer-selection.js';
 
 export async function loadMapLayers(state,{deadline=Date.now()+270000,endpoints,progress=()=>{},request=requestMapData,cityLoader=loadCityTiles,roofLoader=addNYCHeights,landmarkLoader,previous=null}={}){
@@ -25,7 +26,7 @@ export async function loadMapLayers(state,{deadline=Date.now()+270000,endpoints,
   const maxPoints=printPointBudget(state.wMm,state.hMm,policy.maxMapPoints);
   const detail=printDetail(state);
   const sourceCity=state.cityOverview||detail.generalized;
-  let city=null,buildingTiles=0,omittedPolygons=0,urbanBlocks=previous?.status.urbanBlocks??false,coverage=previous?.status.buildingCoverage??null;
+  let city=null,regionalUrban=null,buildingTiles=0,omittedPolygons=0,urbanBlocks=previous?.status.urbanBlocks??0,coverage=previous?.status.buildingCoverage??null;
   const requested=selectedLayers(state);
   const requestedGroups=requestedStages(state);
   if(previous){
@@ -97,6 +98,7 @@ export async function loadMapLayers(state,{deadline=Date.now()+270000,endpoints,
   }
   const stageSignal=()=>AbortSignal.timeout(Math.max(1,Math.min(100000,deadline-Date.now())));
   const autoTiles=publicPool && !state.rawMapDetail;
+  const urbanFallback=autoTiles && selected.buildings && sourceCity && state.outputMode==='3d';
   const localBuildings=policy.km2<=2 && !sourceCity;
   let attemptedOsmBuildings=false;
   async function preferredBuildings(signal){
@@ -132,12 +134,12 @@ export async function loadMapLayers(state,{deadline=Date.now()+270000,endpoints,
   // source zoom fits. Large selections retain the smaller overview tile plan.
   const needsDetailedRoads=!sourceCity && selected.roads && selected.minorRoads;
   const overviewStages=stages.filter(stage=>stage!=='buildings' && !(stage==='roads' && needsDetailedRoads));
+  const overviewState={...state,loadLayers:{...selected,roads:selected.roads && !needsDetailedRoads,buildings:false}};
   if (Date.now()<deadline && autoTiles && (stages.some(stage=>stage!=='buildings') && (native || overviewStages.length))) {
     const tileStart=performance.now();
     const signal=stageSignal();
-    const overviewState={...state,loadLayers:{...selected,roads:selected.roads && !needsDetailedRoads,buildings:false}};
     const loadTiles=neighborhood=>cityLoader(neighborhood?state:overviewState,{
-      signal,budget,neighborhood,...tileReporter(neighborhood?'Map detail tiles':'City overview tiles')
+      signal,budget,neighborhood,urbanFallback,...tileReporter(neighborhood?'Map detail tiles':'City overview tiles')
     });
     try {
       try {
@@ -155,6 +157,11 @@ export async function loadMapLayers(state,{deadline=Date.now()+270000,endpoints,
       publish(stages[0],'Tile source unavailable · switching to map mirrors: '+error.message);
     }
   }
+  // Buildings-only selections have no shared overview. Request its bounded
+  // built-up areas in parallel with the existing high-detail building stage.
+  const urbanWork=urbanFallback&&!city&&Date.now()<deadline&&budget.bytes<budget.maxBytes?
+    Promise.resolve().then(()=>cityLoader(overviewState,{signal:AbortSignal.any([stageSignal(),AbortSignal.timeout(9000)]),budget,urbanFallback,
+      ...tileReporter('Mapped urban areas')})).catch(()=>null):null;
 
   // Combine small Overpass selections only when no individual stage is cached.
   let neighborhood=null;
@@ -199,22 +206,31 @@ export async function loadMapLayers(state,{deadline=Date.now()+270000,endpoints,
       let incoming;
       let source='OpenStreetMap / Overpass';
       if(stage==='buildings' && autoTiles){
-        const preferred=await preferredBuildings(signal);
+        const detailWork=preferredBuildings(signal);
+        // A complete local query can replace the footprint tiles. At city
+        // scale the query only adds priority buildings, so start both sources.
+        const preferred=localBuildings?await detailWork:null;
         if(preferred?.complete){
           incoming={buildings:preferred.footprints};
         }else{
-          try{
-            const shared=city&&neighborhoodTiles;
+          const shared=city&&neighborhoodTiles;
+          const loadFootprints=async()=>{
             if(!shared && budget.bytes>=budget.maxBytes)throw new Error('Map download budget reached');
-            const tiles=shared?city:await cityLoader(state,{signal,budget,cityBuildings:true,continuation:coverage,...tileReporter('Building footprint tiles')});
-            const result={incoming:{buildings:tiles.data.buildings},preferred:preferred?.footprints??[],tileCount:tiles===city?0:tiles.tiles,
-              invalidPolygons:tiles===city?0:tiles.omittedPolygons,nextCoverage:tiles.coverage,issues:tiles.issues,blocksOnly:tiles.blocksOnly,
-              source:[preferred?.footprints.length?'OpenStreetMap / Overpass':'',tiles.source].filter(Boolean).join(' + '),stageStart};
-            return coverage?result:await enrichBuildings(result,signal);
-          }catch(error){
-            if(!preferred?.footprints.length)throw error;
-            return {incoming:{buildings:preferred.footprints},partial:true,advisory:'Only detailed OpenStreetMap buildings loaded. Vector footprints unavailable: '+error.message,source,stageStart};
+            return shared?city:cityLoader(state,{signal,budget,cityBuildings:true,continuation:coverage,...tileReporter('Building footprint tiles')});
+          };
+          const [detail,footprintTiles]=await Promise.allSettled([detailWork,loadFootprints()]);
+          if(detail.status==='rejected')throw detail.reason;
+          const footprints=detail.value?.footprints??[];
+          if(footprintTiles.status==='rejected'){
+            if(!footprints.length)throw footprintTiles.reason;
+            return {incoming:{buildings:footprints},partial:true,advisory:'Only detailed OpenStreetMap buildings loaded. Vector footprints unavailable: '+footprintTiles.reason.message,source,stageStart};
           }
+          const tiles=footprintTiles.value;
+          if(tiles.blocksOnly)regionalUrban=tiles;
+          const result={incoming:{buildings:tiles.data.buildings},preferred:footprints,tileCount:tiles===city?0:tiles.tiles,
+            invalidPolygons:tiles===city?0:tiles.omittedPolygons,nextCoverage:tiles.coverage,issues:tiles.issues,
+            source:[footprints.length?source:'',tiles.source].filter(Boolean).join(' + '),stageStart};
+          return coverage?result:await enrichBuildings(result,signal);
         }
       }else if (neighborhood) {
         incoming=parseMapStage(neighborhood.elements,state,stage);
@@ -263,7 +279,7 @@ export async function loadMapLayers(state,{deadline=Date.now()+270000,endpoints,
     let work=pending.get(stage);
     pending.delete(stage);
     while(work){
-      const {incoming,error,source,advisory,tileCount=0,invalidPolygons=0,nextCoverage,issues,blocksOnly,vector,stageStart,preferred,partial}=await work;
+      const {incoming,error,source,advisory,tileCount=0,invalidPolygons=0,nextCoverage,issues,vector,stageStart,preferred,partial}=await work;
       work=null;
       const lastDone=coverage?.done??0;
       try {
@@ -277,18 +293,21 @@ export async function loadMapLayers(state,{deadline=Date.now()+270000,endpoints,
         const stageKeys={areas:['waterAreas','greenAreas','labels'],water:['waterAreas'],green:['greenAreas'],
           labels:['labels'],roads:['roadLines'],rivers:['waterLines'],buildings:['buildings']};
         for(const key of stageKeys[stage])base[key]=[];
-        if(nextCoverage?.start)candidate.buildings=data.buildings.concat(candidate.buildings);
+        if(nextCoverage?.start)candidate.buildings=data.buildings.filter(b=>b.detailSource!=='urban').concat(candidate.buildings);
         if(preferred){
           const raw=candidate.buildings.filter(b=>b.detailSource==='osm').concat(preferred);
           candidate.buildings=mergeBuildingFootprints(raw,candidate.buildings.filter(b=>b.detailSource!=='osm'),state.wMm,state.hMm);
         }
         const basePoints=countMapPoints(base);
+        const printableLines=state.outputMode==='3d'&&(stage==='roads'||stage==='rivers');
+        // Leave room for the extra vertices added when 3D lines meet a shaped frame.
+        const lineLimit=printableLines?MAX_MODEL_LINE_POINTS-5000-countMapPoints({roadLines:base.roadLines,waterLines:base.waterLines}):Infinity;
         publish(stage,'Simplifying '+labels[stage]+' · checking the remaining data budget');
         const bounded=applyMapPointBudget(candidate,{
-          maxPoints:Math.max(0,maxPoints-basePoints),
+          maxPoints:Math.max(0,Math.min(maxPoints-basePoints,lineLimit)),
           minBuildingArea:state.mapFeatures.buildings.minArea,
           maxBuildings:2500,minSize:MIN_DETAIL_MM,fitBuildings:stage==='buildings',
-          fitOverlays:sourceCity && ((stage==='roads' && state.outputMode==='3d') || !!(vector&&city.coverage))
+          fitOverlays:printableLines || (sourceCity && !!(vector&&city.coverage))
         });
         const combined=emptyMapData();
         for(const key of Object.keys(combined))combined[key]=base[key].concat(bounded.data[key]);
@@ -306,7 +325,7 @@ export async function loadMapLayers(state,{deadline=Date.now()+270000,endpoints,
         if(points.omittedForBudget)errors.push(points.omittedForBudget+' smaller or lower-priority buildings omitted to fit the point budget.');
         if(stage==='buildings'){
           coverage=nextCoverage?.done<nextCoverage?.total?nextCoverage:null;
-          urbanBlocks=blocksOnly||!!(vector&&city.blocksOnly)||false;
+          urbanBlocks=0;
           if(issues?.length && coverage)tileError=issues.join(' · ');
         }
         if(stage==='buildings' && coverage){
@@ -350,10 +369,31 @@ export async function loadMapLayers(state,{deadline=Date.now()+270000,endpoints,
     }
     landmarkNotice=warnings.length?`Some landmark models were unavailable. ${warnings.slice(0,3).join(' · ')}. Available footprints were kept.`:null;
   }
+  if(urbanFallback){
+    const overview=city??await urbanWork;
+    const mapped=overview?.urbanAreas?.length?overview:regionalUrban;
+    if(mapped?.urbanAreas?.length){
+      const buildings=data.buildings.filter(b=>b.detailSource!=='urban');
+      const available=Math.max(0,maxPoints-countMapPoints({...data,buildings:[]}));
+      const maxCount=Math.min(240,2500-buildings.filter(b=>b.landmark||b.detailSource==='osm').length);
+      const blocks=buildUrbanBlocks(state,mapped.urbanAreas,buildings,{
+        waterAreas:[...(mapped.data.waterAreas||[]),...data.waterAreas],
+        greenAreas:[...(mapped.protectedParks||[]),...(mapped.data.greenAreas||[]),...data.greenAreas],
+        roadLines:mapped.data.roadLines?.length?mapped.data.roadLines:data.roadLines
+      },{maxPoints:Math.min(4800,Math.floor(available*.1)),maxCount});
+      if(blocks.length){
+        const details=limitCityFootprints(buildings,available-countMapPoints({buildings:blocks}),2500-blocks.length);
+        data={...data,buildings:details.concat(blocks)};
+        urbanBlocks=blocks.length;
+        points={...points,points:countMapPoints(data)};
+        sources.add(mapped.source.split(' · ')[0]);
+      }
+    }
+    if(regionalUrban&&!data.buildings.length)errors.push('The vector source did not return usable built-up areas for this frame.');
+  }
   omittedPolygons+=city?.omittedPolygons??0;
   if(omittedPolygons)errors.push(`${omittedPolygons} invalid map polygons skipped. Other features are available for export.`);
   if(coverage)errors.push(`Buildings cover ${coverage.done}/${coverage.total} tiles. Retry missing tiles or export the current coverage.`);
-  if(urbanBlocks)errors.push('Regional buildings use generalized mapped urban areas. Select a smaller area for individual footprints.');
   if(errors.length && tileError)errors.push('Vector tile sources: '+tileError+'.');
   return {data,status:{...status(),durationMs:Math.round(performance.now()-started)}};
 }

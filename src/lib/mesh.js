@@ -1,19 +1,29 @@
 import {PRINT_DETAIL_MM} from './area-plan.js';
 import { createGeometry } from './geometry.js';
+export const ULTRA_MESH_RESOLUTION=600;
+const STANDARD_MESH_LIMIT=240;
 const rectangular=shape=>['rect','sq','din_l','din_p'].includes(shape);
-export function meshResolution(state,setting){
-  if(setting!==600)return Math.max(40,Math.min(400,Math.round(setting)||160));
+export function meshResolution(state,setting,{layered=false,layerPoints=0}={}){
+  // Cutting several shaped layers against a dense terrain grid multiplies
+  // the work and creates tiny seams where source edges cross the grid.
+  const layerLimit=layerPoints>35000?100:layerPoints>20000?160:STANDARD_MESH_LIMIT;
+  if(setting!==ULTRA_MESH_RESOLUTION){
+    const limit=layered?layerLimit:400;
+    return Math.max(40,Math.min(limit,Math.round(setting)||160));
+  }
+  if(layered)return layerLimit;
+  if(!rectangular(state.shape))return STANDARD_MESH_LIMIT;
   const target=Math.ceil(Math.max(state.wMm,state.hMm)/PRINT_DETAIL_MM);
-  return Math.max(40,Math.min(target,rectangular(state.shape)?600:240));
+  return Math.max(STANDARD_MESH_LIMIT,Math.min(target,ULTRA_MESH_RESOLUTION));
 }
 
-export function createTerrainSurface(state,{resolution=160,targetHeight=10,base=2}={}){
+export function createTerrainSurface(state,{resolution=160,targetHeight=10,base=2,layered=false,layerPoints=0}={}){
   if(!state.terrainData || !Number.isFinite(targetHeight) || targetHeight<0 || targetHeight>100000){
     throw new Error('Calculated relief height is outside the supported range.');
   }
   const {getZInterpolated,smoothPass}=createGeometry(state);
   const scale=state.terrainData.delta>0?targetHeight/state.terrainData.delta:0;
-  const res=meshResolution(state,resolution);
+  const res=meshResolution(state,resolution,{layered,layerPoints});
   const step=Math.max(state.wMm,state.hMm)/res;
   const isRectangle=rectangular(state.shape);
   const cols=scale?(isRectangle?Math.ceil(state.wMm/step)+1:res+1):2;

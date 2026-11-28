@@ -31,6 +31,7 @@ export function isLandmark(tags) {
 function buildingRank(record) {
   if(record.landmarkModel)return 4;
   if(record.landmark)return 3;
+  if(record.detailSource==='osm')return 2.5;
   if(record.part || record.height?.estimated===false)return 2;
   return record.height?.source==='levels' || (record.height?.source==='tile' && record.height.metres>=50)?1:0;
 }
@@ -51,7 +52,7 @@ export function prepareBuildingLod(buildings,{minArea=.5,minDimension=0,toleranc
     return polygons.length?[{...building,polygons,footprint}]:[];
   }).sort(compareBuildings);
   const limited=candidates.slice(0,maxBuildings).map(building=>({...building,polygons:building.polygons.map(polygon=>polygon.map(ring=>{
-    if(ring.length<=5||tolerance<=0)return ring;
+    if(ring.length<=5||tolerance<=0||building.detailSource==='urban')return ring;
     const open=ring.slice(0,-1), simplified=simplifyPolyline(open,tolerance);
     return simplified.length>=3?simplified.concat([simplified[0]]):ring;
   }))}));

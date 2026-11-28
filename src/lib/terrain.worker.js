@@ -1,4 +1,5 @@
 import {loadTerrain} from './terrain.js';
+import {packPrintableMeshes,unpackPrintableMeshes} from './mesh-transfer.js';
 import manifoldWasm from 'manifold-3d/manifold.wasm?url';
 let enginePromise;
 function getEngine(){
@@ -25,7 +26,7 @@ self.onmessage=async({data:{type,payload}})=>{
       result=await buildModel(engine,payload.state,payload.settings,progress=>self.postMessage({progress}));
     } else if(type==='model-export') {
       self.postMessage({progress:'Encoding model file…'});
-      const {exportModel}=await import('./model-export.js');result=await exportModel(payload.model,payload.format);
+      const {exportModel}=await import('./model-export.js');result=await exportModel(unpackPrintableMeshes(payload.model),payload.format);
     }
     else throw new Error('Unknown operation.');
     const transfers=[];
@@ -35,6 +36,7 @@ self.onmessage=async({data:{type,payload}})=>{
       transfers.push(result.display.positions.buffer,result.display.colors.buffer);
       if(type==='model-preview')delete result.mesh;
     }
+    if(type==='model')result=packPrintableMeshes(result,transfers);
     if(type==='terrain')transfers.push(result.h.buffer);
     self.postMessage({result},transfers);
   } catch(error) { self.postMessage({error:error.message}); }

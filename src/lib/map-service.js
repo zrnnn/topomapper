@@ -1,6 +1,6 @@
 import {readBounded,mapFailure,downloadDetail,DataLimitError} from './data-budget.js';
 export const MAP_REQUEST_TIMEOUT_MS=45000;
-export const MAP_TOTAL_TIMEOUT_MS=300000;
+export const MAP_TOTAL_TIMEOUT_MS=285000;
 export const MAP_QUERY_TIMEOUT_SECONDS=30;
 export const MAP_PROVIDERS=['https://overpass.private.coffee/api/interpreter','https://overpass-api.de/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
 const cooldown=new Map(),providerQueue=new Map();

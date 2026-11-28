@@ -49,8 +49,7 @@ export function buildBuildingMeshes(state, buildings, options = {}) {
     }
     for(const polygon of building.polygons){
       const metres=building.height.source==='fallback'?fallback:building.height.metres;
-      const scaledHeight=metres*mmPerMetre*scale;
-      const height=generalized?Math.max(.2,scaledHeight):scaledHeight;
+      const height=Math.max(options.minimumHeight??0,generalized ? .2 : 0,metres*mmPerMetre)*scale;
       const roof=(piece)=>{
         // A mapped height is measured from the lowest contact with the terrain.
         // Sample the actual smoothed mesh along the walls, including courtyards.

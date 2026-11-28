@@ -1,4 +1,4 @@
-import {meshResolution} from './mesh.js';
+import {ULTRA_MESH_RESOLUTION} from './mesh.js';
 import {maxModelWidth} from './area-plan.js';
 import {defaultModel,modelColor,MODEL_PRESETS,MODEL_LAYERS,MODEL_SCALES} from './model.js';
 import {filterSelectedLayers,incompleteMapLayers} from './layer-selection.js';
@@ -132,13 +132,13 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
       const notices=[displayNotice,
         incomplete.length?'Partial map coverage. The model includes the available geometry.':'',
         missing.length?'No printable features for: '+missing.join(', '):'',
+        next.buildingStats?.urbanBlocks?`${next.buildingStats.urbanBlocks.toLocaleString()} estimated blocks in mapped built-up areas`:'',
         omitted?`${omitted.toLocaleString()} small/dense buildings omitted at ${settings.minBuildingArea} mm² minimum`:'',
         next.landmarkFallbacks?`${next.landmarkFallbacks} linked landmark models needed footprint geometry at this print size.`:'',
         next.precisionWarning?'Some seams are at the file format’s precision limit. Inspect the downloaded mesh in your slicer.':'',
         streetsNotice?`${streetsNotice} Increase street width in Layer adjustments or use a larger print size to include more.`:''
       ].filter(Boolean);
-      const meshPitch=Math.max(next.width,next.height)/meshResolution({wMm:next.width,hMm:next.height,shape:state.shape},settings.resolution);
-      const reliefLabel=next.reliefHeight>0?`${meshPitch.toFixed(2)} mm export mesh spacing · ${settings.relief}% relief (${next.reliefHeight.toFixed(2)} mm elevation range)`:'flat base';
+      const reliefLabel=next.reliefHeight>0?`${next.meshSpacing.toFixed(2)} mm ${quick?'preview':'export'} grid spacing · ${settings.relief}% relief (${next.reliefHeight.toFixed(2)} mm elevation range)`:'flat base';
       setState(notices.length?'warning':'success',quick?(displayNotice?'3D view unavailable':'Quick preview ready'):notices.length?'Model ready with notices':'Printable model ready',`${next.width.toFixed(1)} × ${next.height.toFixed(1)} mm · ${reliefLabel} · ${next.triangles.toLocaleString()} triangles · ${quick?'display surfaces · open Export to download':'validated fused solid'}. ${Object.entries(next.counts).filter(([key])=>settings[key]).map(([key,n])=>`${n} ${key}`).join(' · ')}${notices.length?'. '+notices.join('. '):''}`,
         null,null,displayNotice||`${next.width.toFixed(0)} × ${next.height.toFixed(0)} mm${settings.buildings?` · ${next.counts.buildings.toLocaleString()} buildings`:''}${next.landmarkCount?` · ${next.landmarkCount} linked landmark ${next.landmarkCount===1?'model':'models'}`:''}${streetsNotice?`. ${streetsNotice}`:''}`);
       $('exportModel').disabled=quick;
@@ -188,7 +188,7 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
     $('model-width').max=maxModelWidth(state.wMm,state.hMm);
     if(loadLayers){
       for(const key of layers)settings[key]=loadLayers[key]!==false;
-      if(settings.terrain && !layers.slice(1).some(key=>settings[key]))settings.resolution=600;
+      if(settings.terrain && !layers.slice(1).some(key=>settings[key]))settings.resolution=ULTRA_MESH_RESOLUTION;
       settings.preset='custom';
     }
     invalidate();sync();

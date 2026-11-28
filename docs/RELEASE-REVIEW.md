@@ -1,24 +1,18 @@
-# Topomapper 0.5.0
+# Topomapper 0.6.0
 
 ## What's new
 
-- A five-step workspace with numbered icons, tooltips, and a warm off-white palette. The centered progress dialog identifies the current operation and offers cancellation or export with the layers already loaded.
-- Automatic map detail uses the print dimensions to budget tile resolution and the number of features. Small areas keep detailed OpenStreetMap geometry where available. Larger areas combine selective OpenStreetMap requests with generalized vector tiles. Roads use class-based widths, with a default 0.4 mm minimum in 3D. Layer-specific width, height and color controls are available in the preview.
-- Water polygons keep island holes and coastlines at the frame. Streets, rivers, water and green areas follow the relief. Colored 3MF parts extend up to 1 mm into the local terrain, with ground material below them. Linked landmark models use their available outlines when the model source cannot provide usable geometry.
-- The shaded 2D preview, embedded SVG relief and print-resolution PNG share one slope-aware lighting calculation. SVG and DXF preserve editable vector layers. 3MF preserves named parts, surface colors and filament slots. STL and OBJ use the fused shape.
-
-## What the release checks found
-
-- Dense Rome meshes had collapsed faces at file precision. The exporter now repairs those seams and checks for coincident edges after STL geometry is prepared. The repaired rectangular and circular Rome samples reopened as closed meshes.
-- The citywide Berlin preview loaded 1,018 buildings and 3,892 road records, but its first printable model had overlapping terrain and material volumes. When the volume check detects a mismatch, Topomapper cuts the ground using the finished color inserts. The 240 × 200 mm model exported with all six parts. In the recorded browser run, the quick preview took about 9 seconds and preparing the printable model took about 13 more seconds.
+- Default elevation loading targets 50% more samples per axis when the source supports it. Finer map outlines fit the existing download allowance. The initial load and preview share a 4 minute 45 second budget, and decoded elevation tiles are capped at 16 MiB.
+- Citywide 3D maps combine detailed OpenStreetMap buildings with vector footprints. Estimated blocks fill gaps in mapped built-up areas. Water, parks and major roads are excluded where the source supplies that geometry. The preview reports how many estimated blocks it used.
+- Low buildings are easier to distinguish from streets. The 3D water mask closes gaps below 0.4 mm and keeps printable islands and channels. The terrain-following color inlays still extend up to 1 mm into the surface.
+- SVG defaults to a transparent canvas. SVG and DXF offer an optional frame outline and keep editable geometry. Downloads with no drawable content show an inline message explaining how to enable a layer or add a frame. Larger workflow icons and inline mesh-quality help make the controls easier to read.
 
 ## Verification
 
-- A clean install, 165 automated checks, and the production build passed. Chromium 158 exercised the deployment path on desktop and mobile, all six export formats, zoom and fit, partial data, cancellation, provider rate limiting and retry. It downloaded a 5,000 × 3,500 PNG at 635 DPI.
-- Visual checks covered K2, Berlin, Rome, Manhattan, an Alpine valley, Sydney Harbour, Tromsø and open ocean. Checked terrain-only, flat-base, city, shaded relief and vector presets. The test set included circular and hexagonal frames and a 300 × 300 mm terrain-only mesh.
-- librsvg 2.63.4 rendered the downloaded SVG drawings. ezdxf 1.4.5 audited the production fixture and live-data CAD drawings. FreeCAD 1.1.4 opened the DXF drawings and confirmed closed STL meshes for Rome, Berlin and the Alpine valley. Independent mesh checks verified closed edges and positive volumes in the 3MF, OBJ and STL samples.
-- lib3mf 2.5.0 opened custom-palette downloads in strict mode and matched part and face colors to the filament palette. OrcaSlicer 2.5.2 sliced a browser download with six custom colors and generated tool changes for all six slots. The test printer's automatic wipe tower placement intersected the map, so the toolpath test disabled the tower. Leave space for your tower on the real plate and check its position before printing.
+- A clean install, all 171 automated tests and the production build passed. Desktop and mobile Chromium tests covered all six download formats, browser cancellation and recovery, partial data, provider errors, and the empty SVG and DXF messages.
+- Berlin's 240 × 200 mm preview loaded in about 14 seconds in the recorded run, with a 361 × 301 elevation grid and 1,430 buildings, including 62 estimated blocks. Preparing and downloading its six-part 3MF took about 18 more seconds. A landmark lookup timed out during the run and the available footprints were used.
+- Geographic checks also covered a circular K2 relief, Sydney Harbour with an alternate terrain provider, and a hexagonal 2D map of Tromsø on a mobile viewport. These samples use live map and elevation responses. Load times vary with providers and network conditions.
+- FreeCAD 1.1.4 opened DXF downloads with and without a frame. ezdxf 1.4.5 audited fixture and real-data DXF downloads. librsvg 2.63.4 rendered contour, building, shaded and combined SVGs, with expected transparency and physical sizes.
+- Independent readers checked closed STL and OBJ surfaces and the model assemblies. lib3mf 2.5.0 verified the six custom-colored parts. OrcaSlicer 2.5.2 sliced that same download and generated tool changes for all six filament slots using a 0.2 mm test profile with the wipe tower disabled.
 
-Some live OpenStreetMap landmark lookups timed out during testing. Footprints and the completed map layers remained available, and the preview identified the source failure. Bambu Studio users can match the named 3MF parts to their loaded filaments in the slicer.
-
-[Previous release review](https://github.com/zrnnn/topomapper/blob/v0.4.2/docs/RELEASE-REVIEW.md)
+[Previous release review](https://github.com/zrnnn/topomapper/blob/v0.5.0/docs/RELEASE-REVIEW.md)

@@ -78,6 +78,7 @@ try {
   const rail=page.locator('.studio-steps button');
   assert.deepEqual(await rail.evaluateAll(buttons=>buttons.map(button=>[button.getAttribute('aria-label'),button.textContent.trim()])),
     [['Area','1'],['Format','2'],['Layers','3'],['Preview','4'],['Export','5']]);
+  assert.equal(await rail.first().locator('svg').getAttribute('width'),'27.5');
   await page.locator('[data-workspace-step="preview"]').hover();
   await tooltip.waitFor({state:'visible'});
   assert.match(await tooltip.textContent(),/Load your map layers first/);
@@ -122,6 +123,15 @@ try {
   }
   await step('3d');
   await page.waitForFunction(()=>document.querySelector('#modelTitle').textContent.includes('Quick preview ready'));
+  assert.deepEqual(await page.locator('#model-resolution option').allTextContents(),['Draft','Balanced','Fine','Ultra']);
+  const meshQuality=page.locator('#model-resolution');
+  assert.equal(await meshQuality.getAttribute('aria-describedby'),'modelResolutionHelp');
+  await meshQuality.hover();
+  await meshQuality.press('Space');
+  assert.ok(await tooltip.isHidden());
+  await page.keyboard.press('Escape');
+  await page.selectOption('#model-resolution',{label:'Ultra'});
+  await page.waitForFunction(()=>document.querySelector('#modelTitle').textContent.includes('Quick preview ready'));
   await step('export');
   const warning=page.locator('#exportCoverageWarning');
   assert.match(await warning.innerText(),/Incomplete map coverage for water areas\./);
@@ -154,6 +164,10 @@ try {
   }
   await step('export');
   assert.ok(await warning.isHidden(),'Retry should clear the incomplete coverage warning');
+  const cleanDxf=await download('#btnDXF','without-frame.dxf');
+  assert.doesNotMatch(cleanDxf.toString(),/\nFRAME\r?\n/);
+  await click('.vector-options > summary');
+  await page.locator('#vectorFrame').check();
   const original = await download('#btnDXF','map.dxf');
   await step('2d');
   await page.locator('#refreshPreview').evaluate(button=>button.click());
@@ -175,6 +189,12 @@ try {
   assert.ok(Math.abs(png.readUInt32BE(20)*1000/png.readUInt32BE(density+8)-140)<.05);
   const fullSvg=(await download('#btnSVG','all-layers.svg')).toString();
   for(const group of ['waterAreas','greenAreas','roads','rivers','buildings'])assert.ok(fullSvg.includes('id="'+group+'"'),group);
+  assert.match(fullSvg,/<path id="frameOutline"[^>]+fill="none"/);
+  assert.doesNotMatch(fullSvg,/id="previewBackground"|clip-path=/);
+  await page.locator('#vectorFrame').uncheck();
+  await page.locator('#svgBackground').check();
+  assert.match((await download('#btnSVG','with-background.svg')).toString(),/id="previewBackground"/);
+  await page.locator('#svgBackground').uncheck();
   await step('2d');
   await page.locator('#waterAreaToggle').evaluate(b=>b.click());
   await step('export');
@@ -203,6 +223,7 @@ try {
     },svg.toString());
     assert.equal(image.errors,0); assert.equal(image.width,'200mm'); assert.ok(image.paths>1);
     if (preset==='shaded') assert.equal(image.shading,true);
+    assert.doesNotMatch(svg.toString(),/id="previewBackground"|id="frameOutline"/);
   }
   await step('2d');
   await page.locator('#roadWidth').evaluate(slider=>{
@@ -219,6 +240,22 @@ try {
   const printPng=await download('#btnPNG','high-resolution.png');
   assert.equal(printPng.readUInt32BE(16),5000);
   assert.equal(printPng.readUInt32BE(20),3500);
+
+  await step('2d');
+  await page.evaluate(()=>{
+    for(const id of ['contourToggle','buildingToggle','greenAreaToggle','waterAreaToggle','roadToggle','riverToggle','labelToggle','pngLayerToggle']){
+      const button=document.getElementById(id);
+      if(button.classList.contains('on'))button.click();
+    }
+  });
+  await step('export');
+  const emptyDrawingCount=downloads.length;
+  for(const format of ['DXF','SVG']){
+    await click('#btn'+format);
+    await page.waitForFunction(label=>document.querySelector('#exportStatusLabel').textContent===label+' · The drawing is empty',format);
+    assert.match(await page.locator('#exportErrorAction').textContent(),/Enable a layer with data/);
+    assert.equal(downloads.length,emptyDrawingCount);
+  }
 
   await step('3d');
   await page.waitForFunction(()=>document.querySelector('#modelTitle').textContent.includes('Quick preview ready'));
@@ -308,6 +345,7 @@ try {
   await click('#btnGen');
   await ready();
   assert.match(await source.textContent(),/No map layers requested/);
+  assert.equal(await page.locator('#model-resolution option:checked').textContent(),'Ultra');
   if(await page.locator('.model-adjustments').getAttribute('open')===null){
     await click('.model-adjustments > summary');
   }

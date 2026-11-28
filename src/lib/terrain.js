@@ -13,11 +13,14 @@ export function validateBounds({sw, ne}) {
 }
 export const decodeTerrarium = (r,g,b) => r * 256 + g + b / 256 - 32768;
 export function normalizeTerrain(heights, rows, cols, source) {
-  if(heights.length !== rows * cols || !Array.from(heights).every(v => Number.isFinite(v) && v > -12000 && v < 10000)) {
+  if(heights.length !== rows * cols) {
     throw new Error('The elevation service returned incomplete or invalid terrain.');
   }
   let min=Infinity, max=-Infinity;
-  for(const v of heights) { min=Math.min(min,v); max=Math.max(max,v); }
+  for(const v of heights) {
+    if(!Number.isFinite(v)||v<=-12000||v>=10000)throw new Error('The elevation service returned incomplete or invalid terrain.');
+    min=Math.min(min,v); max=Math.max(max,v);
+  }
   return { rows, cols, min, max, delta:max-min, h:Float32Array.from(heights,v=>v-min), source };
 }
 async function request(url, options={}) {
@@ -50,9 +53,15 @@ export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress
   };
   const targetZoom=zoom;
   let frame=extent(zoom);
-  while((frame.right-frame.left+1)*(frame.bottom-frame.top+1)>64)frame=extent(--zoom);
-  if(zoom<targetZoom)progress('Using lower-resolution elevation tiles to fit the long frame within the 64-tile limit');
-  const {size,x0,x1,y0,y1}=frame,tiles=new Map(),jobs=[],cacheCandidates=[];
+  // Both image sizes share the same decoded memory allowance. A 512px tile
+  // uses four times as much memory as a 256px tile.
+  const maxTiles=Math.min(64,Math.floor(16*1024*1024/(tileSize*tileSize*4)));
+  while(zoom>0&&(frame.right-frame.left+1)*(frame.bottom-frame.top+1)>maxTiles)frame=extent(--zoom);
+  if(zoom<targetZoom)progress('Using lower-resolution elevation tiles to fit this frame within the terrain memory budget');
+  const {size,x0,x1,y0,y1,left,right,top,bottom}=frame;
+  const tilesAcross=right-left+1;
+  const tiles=new Array(tilesAcross*(bottom-top+1)),jobs=[],cacheCandidates=[];
+  const tileIndex=(x,y)=>(y-top)*tilesAcross+x-left;
   let candidateBytes=0;
   for(let y=frame.top;y<=frame.bottom;y++)for(let x=frame.left;x<=frame.right;x++)jobs.push({x,y});
   const batch=new AbortController(),signal=batch.signal;
@@ -88,7 +97,7 @@ export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress
         const pixels=await getTile(zoom,x,y);
         signal.throwIfAborted();
         if(pixels.length!==tileSize*tileSize*4)throw new Error('Invalid terrain tile.');
-        tiles.set(`${x},${y}`,pixels);done++;report(`${done}/${jobs.length} terrain tiles ready`);
+        tiles[tileIndex(x,y)]=pixels;done++;report(`${done}/${jobs.length} terrain tiles ready`);
       }
     }));
   }catch(error){
@@ -97,7 +106,7 @@ export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress
   }
   const sample=(x,y)=>{
     x=Math.max(0,Math.min(size-1,x)); y=Math.max(0,Math.min(size-1,y));
-    const pixels=tiles.get(`${Math.floor(x/tileSize)},${Math.floor(y/tileSize)}`);
+    const pixels=tiles[tileIndex(Math.floor(x/tileSize),Math.floor(y/tileSize))];
     const i=((y%tileSize)*tileSize+x%tileSize)*4;
     if(!pixels || pixels[i+3]!==255) throw new Error('Terrain coverage is incomplete in this area.');
     return decodeTerrarium(pixels[i],pixels[i+1],pixels[i+2]);

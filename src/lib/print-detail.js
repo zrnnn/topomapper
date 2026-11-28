@@ -1,5 +1,6 @@
 import {ringBounds} from './geometry.js';
 import {isMinorRoad,roadClassScale} from './road-style.js';
+import {MAP_DETAIL_MULTIPLIER} from './area-plan.js';
 
 export const MIN_PRINT_WIDTH_MM=.4;
 
@@ -16,7 +17,7 @@ export function printDetail(state, width=state.wMm) {
   return {
     metresPerMm,generalized,
     minDimension:MIN_PRINT_WIDTH_MM,
-    tolerance:generalized?Math.min(.32,.08+metresPerMm/500):.06,
+    tolerance:(generalized?Math.min(.32,.08+metresPerMm/500):.06)/MAP_DETAIL_MULTIPLIER,
     blockSize:generalized?Math.min(3.5,1.4+metresPerMm/65):0
   };
 }

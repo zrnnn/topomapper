@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {previewBuffers} from './preview-buffers.js';
+import {unpackPrintableMeshes} from './mesh-transfer.js';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 
 export function createModelPreview(container,onZoom=()=>{}) {
@@ -59,7 +60,12 @@ export function createModelPreview(container,onZoom=()=>{}) {
   return {
     set(next) {
       if(object){scene.remove(object);object.geometry.dispose();object.material.dispose();}
-      const {positions,colors}=next.display??previewBuffers(next.mesh,next.parts);
+      let display=next.display;
+      if(!display){
+        const {mesh,parts}=unpackPrintableMeshes(next);
+        display=previewBuffers(mesh,parts);
+      }
+      const {positions,colors}=display;
       const geometry=new THREE.BufferGeometry();
       geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
       geometry.setAttribute('color',new THREE.BufferAttribute(colors,3));

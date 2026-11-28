@@ -1,6 +1,7 @@
 import {ringBounds,simplifyPolyline} from './geometry.js';
 import {prepareBuildingLod,limitCityFootprints} from './buildings.js';
 import {roadClassScale,roadPoints} from './road-style.js';
+import {MAP_DETAIL_MULTIPLIER} from './area-plan.js';
 
 const linePoints=data=>['roadLines','waterLines'].reduce((sum,key)=>sum+(data[key]||[]).reduce((n,line)=>n+roadPoints(line).length,0),0);
 const recordPoints=record=>record.polygons.reduce((sum,polygon)=>sum+polygon.reduce((n,ring)=>n+ring.length,0),0);
@@ -36,7 +37,7 @@ const simplifyData=(data,tolerance,minBuildingArea,maxBuildings,minSize)=>{
 
 export function applyMapPointBudget(data,{maxPoints=80000,minBuildingArea=1.5,maxBuildings=2500,fitBuildings=false,fitOverlays=false,minSize=0}={}) {
   const originalPoints=countMapPoints(data);
-  let result=data,tolerance=Math.max(.04,minSize/2);
+  let result=data,tolerance=Math.max(.04,minSize/2)/MAP_DETAIL_MULTIPLIER;
   const maxTolerance=fitBuildings?.2:1.28;
   for(;;){
     result=simplifyData(data,tolerance,minBuildingArea,maxBuildings,minSize);

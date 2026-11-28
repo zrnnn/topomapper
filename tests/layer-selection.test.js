@@ -32,7 +32,8 @@ test('Shared city tiles cannot reintroduce unselected layers',async()=>{
 });
 test('Large selections warn without silently deselecting requested detail',()=>{
   const bounds={sw:{lat:47,lng:11},ne:{lat:48,lng:12}},layers={...off,buildings:true,roads:true,minorRoads:true};
-  assert.match(layerWarning(bounds,'3d',layers),/building.*blocks.*0\.5 mm/);
+  assert.match(layerWarning(bounds,'3d',layers),/building.*blocks.*0\.4 mm/);
+  assert.doesNotMatch(layerWarning(bounds,'3d',{...layers,minorRoads:false}),/Smaller streets/);
   assert.deepEqual(requestedStages({...state,loadLayers:layers}),['roads','buildings']);
 });
 test('512-pixel terrain tiles decode correctly at tile boundaries',async()=>{

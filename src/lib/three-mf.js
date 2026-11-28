@@ -36,5 +36,7 @@ export async function create3mf(parts, credits = '') {
   zip.file('Metadata/project_settings.config',JSON.stringify({filament_colour:palette}));
   zip.file('[Content_Types].xml','<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="config" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Override PartName="/Metadata/project_settings.config" ContentType="application/json"/></Types>');
   zip.file('_rels/.rels','<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rel1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model"/></Relationships>');
-  return zip.generateAsync({type:'blob',compression:'DEFLATE'});
+  // Level 4 keeps dense maps close to the default archive size while
+  // spending less time compressing repeated vertices and face markup.
+  return zip.generateAsync({type:'blob',compression:'DEFLATE',compressionOptions:{level:4}});
 }

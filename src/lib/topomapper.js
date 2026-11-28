@@ -20,6 +20,9 @@ import {roadPoints} from './road-style.js';
 import {createCanvasPreview} from './preview2d.js';
 import {createWorkspaceStatus} from './workspace-status.js';
 
+const PREVIEW_RESERVE_MS=30000;
+const TERRAIN_CACHE_BYTES=12*1024*1024;
+
 export function initTopomapper() {
   // --- STATE ---
     const state = {
@@ -82,7 +85,7 @@ export function initTopomapper() {
       pngPreviewCache: { key: null, dataUrl: null }
     };
 
-    const { getZInterpolated, isInShape, getContourLineCount, getContourLevels, getShapeHeightRange, getContourSegments, buildPolylines, smoothPolyline, getShapePathD, polygonArea, getClipPolygon, clipCanvasToShape, clipPolygon, clipSegmentToConvex, clipPolylineToPolygon, ensureClosed, smoothPass } = createGeometry(state);
+    const { getZInterpolated, isInShape, getContourLineCount, getContourLevels, getShapeHeightRange, getContourSegments, buildPolylines, smoothPolyline, getShapePathD, polygonArea, getClipPolygon, clipCanvasToShape, clipSegmentToConvex, clipPolylineToPolygon, smoothPass } = createGeometry(state);
     applyDesignPreset(state,'topographic');
     const defaultDesign = structuredClone({contour:state.contour,png:state.png,theme:state.theme,mapFeatures:state.mapFeatures,layerOrder:state.layerOrder});
 
@@ -97,6 +100,16 @@ export function initTopomapper() {
     };
     const FETCH_TIMEOUT = 12000;
     const terrainCache = new Map();
+    const cacheTerrain = (key,terrain) => {
+      cachePut(terrainCache,key,terrain);
+      let bytes=0;
+      for(const item of terrainCache.values())bytes+=item.h.byteLength;
+      for(const [old,item] of terrainCache){
+        if(bytes<=TERRAIN_CACHE_BYTES)break;
+        terrainCache.delete(old);
+        bytes-=item.h.byteLength;
+      }
+    };
     const bboxKey = (sw, ne) => {
       if(!sw || !ne) return '';
       return `${sw.lat.toFixed(6)},${sw.lng.toFixed(6)}:${ne.lat.toFixed(6)},${ne.lng.toFixed(6)}`;
@@ -574,8 +587,9 @@ export function initTopomapper() {
     async function fetchMapFeatures(sw,ne,signal,deadline,previous) {
       const snapshot={rawMapDetail:$('mapDetailSource').value==='raw',wMm:state.wMm,hMm:state.hMm,shape:state.shape,renderBbox:{sw,ne},cityOverview:state.cityOverview,includeBuildings:state.includeBuildings,includeMinorRoads:state.includeMinorRoads,loadLayers:state.loadLayers,mapFeatures:state.mapFeatures,outputMode};
       try{
-        const result=await runWorker('map',{state:snapshot,options:{deadline:deadline-15000,endpoints:getMapEndpoints(),previous}},{
-          signal,timeoutMs:Math.max(1,deadline-Date.now()-12000),progress:update=>{
+        const mapDeadline=deadline-PREVIEW_RESERVE_MS;
+        const result=await runWorker('map',{state:snapshot,options:{deadline:mapDeadline-3000,endpoints:getMapEndpoints(),previous}},{
+          signal,timeoutMs:Math.max(1,mapDeadline-Date.now()),progress:update=>{
             if(update.snapshot){
               state.osmData=update.snapshot.data;state.osmStatus=update.snapshot.status;
               state.osmDataVersion=(state.osmDataVersion||0)+1;
@@ -588,10 +602,11 @@ export function initTopomapper() {
         $('loadMetrics').textContent=`${result.status.source} · ${(result.status.durationMs/1000).toFixed(1)} s map layers · ${(result.status.bytes/1048576).toFixed(2)} MB downloaded · ${result.status.pointStats?.points?.toLocaleString()||0} retained points.${timing?' '+timing+'. Cached requests do not add download bytes.':''}`;
         const osmBuildings=result.data.buildings.filter(b=>b.detailSource==='osm').length;
         if(osmBuildings){
-          const tileBuildings=result.data.buildings.length-osmBuildings;
+          const tileBuildings=result.data.buildings.length-osmBuildings-(result.status.urbanBlocks||0);
           $('loadMetrics').textContent+=` Buildings kept · ${osmBuildings.toLocaleString()} detailed OpenStreetMap${tileBuildings?` · ${tileBuildings.toLocaleString()} vector footprints`:''}.`;
         }
         if(result.status.landmarkNotice)$('loadMetrics').textContent+=' '+result.status.landmarkNotice;
+        if(result.status.urbanBlocks)$('loadMetrics').textContent+=` ${result.status.urbanBlocks.toLocaleString()} estimated building blocks fill gaps in mapped urban areas.`;
         if(result.status.pointStats?.tolerance>0.2){
           $('loadMetrics').textContent+=` Dense geometry simplified to ${result.status.pointStats.tolerance.toFixed(2)} mm. Choose a smaller frame for finer boundaries.`;
         }
@@ -1898,7 +1913,7 @@ export function initTopomapper() {
           }
         }
         if(controller.signal.aborted || disposed) throw new DOMException('Cancelled', 'AbortError');
-        if(!terrainNotice)cachePut(terrainCache,key,terrain);
+        if(!terrainNotice)cacheTerrain(key,terrain);
         Object.assign(state,frame,{renderBbox:bounds,cityOverview});
         outputMode=mode;
         previewScale=1;cameraZoom=1;previewPan={x:0,y:0};
@@ -1960,7 +1975,7 @@ export function initTopomapper() {
         $('terrainSource').classList.toggle('warning',!!terrainNotice || !mapComplete || !!state.osmStatus.landmarkNotice || (wantsTerrain && terrainPitch>1.05));
         $('retryMapLayers').textContent=state.osmStatus.buildingCoverage?'Retry missing building tiles':'Retry map layers';
         $('retryMapLayers').hidden=!missing.length;
-        if($('modal').classList.contains('open')&&outputMode==='3d'&&workspaceStep!=='3')modelWorkflow.open();
+        if($('modal').classList.contains('open')&&outputMode==='3d'&&workspaceStep!=='3')modelWorkflow.open(deadline);
       } catch(error) {
         if(!disposed)showGenerationError(error,stage);
       } finally {
@@ -2006,24 +2021,23 @@ export function initTopomapper() {
       }
       return contourCache.groups;
     }
-    function buildSvgMarkup({ includeBackground = true, includeGradient = true, includeFrame = true } = {}) {
+    function buildSvgMarkup({ includeBackground = true, includeGradient = true, includeFrame = true, vectorExport = false } = {}) {
       const {wMm, hMm} = state;
+      const clip = vectorExport ? getClipPolygon() : null;
+      const gradient = includeGradient && state.png.layered && state.terrainData ? getLayeredPreviewDataUrl() : null;
+      const areaPaths = records => (clip ? clipBuildings(records,clip) : records).map(buildingPath);
+      const linePaths = record => {
+        const points = roadPoints(record);
+        return (clip ? clipPolylineToPolygon(points,clip) : [points]).map(points=>pathFromCoords(points,false)).filter(Boolean);
+      };
       let svg = `<svg id="prevSvg" width="${wMm}mm" height="${hMm}mm" viewBox="0 0 ${wMm} ${hMm}" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape">`;
       svg+='<desc>Topomapper. Map data © OpenStreetMap contributors.'+(state.osmStatus?.source?.includes('OpenFreeMap')?' Generalized city geometry © OpenMapTiles, served by OpenFreeMap.':state.osmStatus?.source?.includes('VersaTiles')?' Vector tiles served by VersaTiles.':'')+'</desc>';
       const clipPathD = getShapePathD();
-      svg += `<defs><clipPath id="shapeClip"><path d="${clipPathD}"/></clipPath></defs>`;
-      svg += `<g clip-path="url(#shapeClip)">`;
-      if(includeBackground) {
-        svg += `<rect id="previewBackground" width="100%" height="100%" fill="${state.theme.background}"/>`;
-      }
-      if(includeGradient && state.png.layered && state.terrainData) {
-        const previewUrl = getLayeredPreviewDataUrl();
-        if(previewUrl) {
-          const blendMode = state.png.blend || 'normal';
-          const blendStyle = updateBlendStyle(blendMode);
-          svg += `<image xlink:href="${previewUrl}" x="0" y="0" width="${wMm}" height="${hMm}" preserveAspectRatio="none"${blendStyle} />`;
-        }
-      }
+      const clippedMarkup = !vectorExport || includeBackground || gradient;
+      if(clippedMarkup) svg += `<defs><clipPath id="shapeClip"><path d="${clipPathD}"/></clipPath></defs><g clip-path="url(#shapeClip)">`;
+      if(includeBackground) svg += `<path id="previewBackground" d="${clipPathD}" fill="${state.theme.background}"/>`;
+      if(gradient) svg += `<image xlink:href="${gradient}" x="0" y="0" width="${wMm}" height="${hMm}" preserveAspectRatio="none"${updateBlendStyle(state.png.blend || 'normal')} />`;
+      if(vectorExport && clippedMarkup) svg += `</g>`;
 
       const layers = {
         buildings: () => {
@@ -2035,8 +2049,7 @@ export function initTopomapper() {
         green: () => {
           if(!state.osmData || !state.mapFeatures.greenAreas.enabled || !state.osmData.greenAreas.length) return '';
           let out = `<g id="greenAreas" inkscape:groupmode="layer" inkscape:label="Green areas" fill-rule="evenodd" fill="${state.mapFeatures.greenAreas.color}" fill-opacity="${toUnitOpacity(state.mapFeatures.greenAreas.opacity)}">`;
-          state.osmData.greenAreas.forEach((area) => {
-            const d = buildingPath(area);
+          areaPaths(state.osmData.greenAreas).forEach((d) => {
             if(d) out += `<path d="${d}"/>`;
           });
           return out + `</g>`;
@@ -2044,8 +2057,7 @@ export function initTopomapper() {
         water: () => {
           if(!state.osmData || !state.mapFeatures.waterAreas.enabled || !state.osmData.waterAreas.length) return '';
           let out = `<g id="waterAreas" inkscape:groupmode="layer" inkscape:label="Water" fill-rule="evenodd" fill="${state.mapFeatures.waterAreas.color}" fill-opacity="${toUnitOpacity(state.mapFeatures.waterAreas.opacity)}">`;
-          state.osmData.waterAreas.forEach((area) => {
-            const d = buildingPath(area);
+          areaPaths(state.osmData.waterAreas).forEach((d) => {
             if(d) out += `<path d="${d}"/>`;
           });
           return out + `</g>`;
@@ -2053,25 +2065,22 @@ export function initTopomapper() {
         rivers: () => {
           if(!state.osmData || !state.mapFeatures.rivers.enabled || !state.osmData.waterLines.length) return '';
           let out = `<g id="rivers" inkscape:groupmode="layer" inkscape:label="Rivers" stroke="${state.mapFeatures.rivers.color}" stroke-width="${state.mapFeatures.rivers.width}" stroke-opacity="${toUnitOpacity(state.mapFeatures.rivers.opacity)}" fill="none" stroke-linecap="round" stroke-linejoin="round">`;
-          state.osmData.waterLines.forEach((line) => {
-            const d = pathFromCoords(roadPoints(line), false);
-            if(d) out += `<path d="${d}"/>`;
-          });
+          for(const line of state.osmData.waterLines) for(const d of linePaths(line)) out += `<path d="${d}"/>`;
           return out + `</g>`;
         },
         roads: () => {
           if(!state.osmData || !state.mapFeatures.roads.enabled || !state.osmData.roadLines.length) return '';
           let out = `<g id="roads" inkscape:groupmode="layer" inkscape:label="Roads" stroke="${state.mapFeatures.roads.color}" stroke-opacity="${toUnitOpacity(state.mapFeatures.roads.opacity)}" fill="none" stroke-linecap="round" stroke-linejoin="round">`;
-          state.osmData.roadLines.forEach((line) => {
-            const d = pathFromCoords(roadPoints(line), false);
-            if(d) out += `<path d="${d}" stroke-width="${(state.mapFeatures.roads.width*(line.scale||1)).toFixed(3)}"/>`;
-          });
+          for(const line of state.osmData.roadLines) for(const d of linePaths(line)) {
+            out += `<path d="${d}" stroke-width="${(state.mapFeatures.roads.width*(line.scale||1)).toFixed(3)}"/>`;
+          }
           return out + `</g>`;
         },
         contours: () => {
           if(!state.contour.enabled) return '';
           if(state.terrainData?.delta === 0) return '';
           if(!state.terrainData) {
+            if(vectorExport) return '';
             const cx = wMm / 2;
             const cy = hMm / 2;
             return `<text x="${cx}" y="${cy}" text-anchor="middle" font-family="SF Pro Text, Segoe UI, Roboto, sans-serif" font-size="6" fill="#9AA3B2">Elevation data missing. Try generating again.</text>`;
@@ -2105,6 +2114,7 @@ export function initTopomapper() {
           let out = `<g id="placeLabels" inkscape:groupmode="layer" inkscape:label="Place names" font-family="${escapeXml(fontFamily)}" text-anchor="middle" fill="${state.mapFeatures.labels.color}" fill-opacity="${toUnitOpacity(state.mapFeatures.labels.opacity)}" paint-order="stroke" font-weight="${fontWeight}" font-style="${fontStyle}">`;
           state.osmData.labels.forEach((place) => {
             const [x, y] = projectToSvg(place.lat, place.lon);
+            if(vectorExport && !labelInFrame(x,y)) return;
             const size = getLabelSize(place);
             const stroke = haloEnabled ? ` stroke="${haloColor}" stroke-width="0.6"` : ' stroke="none" stroke-width="0"';
             out += `<text x="${x.toFixed(2)}" y="${y.toFixed(2)}" font-size="${size.toFixed(2)}"${stroke}>${escapeXml(place.name)}</text>`;
@@ -2113,18 +2123,22 @@ export function initTopomapper() {
         }
       };
 
-      state.layerOrder.slice().reverse().forEach((key) => {
-        if(layers[key]) {
-          svg += layers[key]();
-        }
-      });
+      const artwork = state.layerOrder.slice().reverse().map(key=>layers[key]?.() ?? '').join('');
+      if(vectorExport && !includeFrame && !includeBackground && !gradient && !/<(?:path|text)\b/.test(artwork)) {
+        throw new Error('No visible features to export.');
+      }
+      svg += artwork;
 
-      svg += `</g>`;
+      if(!vectorExport) svg += `</g>`;
       if(includeFrame) {
-        svg += `<path d="${clipPathD}" fill="none" stroke="#6b7280" stroke-width="0.2" />`;
+        svg += `<path id="frameOutline" d="${clipPathD}" fill="none" stroke="#6b7280" stroke-width="0.2" />`;
       }
       svg += `</svg>`;
       return svg;
+    }
+
+    function labelInFrame(x,y) {
+      return x>=0 && y>=0 && x<=state.wMm && y<=state.hMm && isInShape(x,y);
     }
 
     function renderSVG() {
@@ -2141,12 +2155,11 @@ export function initTopomapper() {
     }
 
     $('btnSVG').onclick = async()=>runExportFlow('SVG',async onSave=>{
-      const svg=buildSvgMarkup({includeBackground:true,includeGradient:true,includeFrame:false});
+      const svg=buildSvgMarkup({includeBackground:$('svgBackground').checked,includeFrame:$('vectorFrame').checked,vectorExport:true});
       await onSave();save(new Blob([svg],{type:'image/svg+xml'}),'Topomapper.svg');
     });
 
     $('btnDXF').onclick = async () => {
-      if(!state.terrainData && !state.osmData) return;
       await runExportFlow('DXF', async (onSave) => {
         const {createMapDrawing} = await import('./dxf.js');
         const {writePolyline, writeText, serialize,hasGeometry} = createMapDrawing(state.hMm);
@@ -2176,18 +2189,18 @@ export function initTopomapper() {
           if(state.mapFeatures.labels.enabled && state.osmData.labels?.length) {
             state.osmData.labels.forEach((place) => {
               const [x, y] = projectToSvg(place.lat, place.lon);
-              const inside = clipPolygon([[x, y], [x + 0.01, y], [x + 0.01, y + 0.01]], clipPoly).length;
-              if(!inside) return;
+              if(!labelInFrame(x,y)) return;
               writeText('LABELS', place.name, x, y, getLabelSize(place), state.mapFeatures.labels.color);
             });
           }
         }
         const frameOnly=!hasGeometry();
-        writePolyline('FRAME', ensureClosed(clipPoly), state.contour.color, true);
+        if($('vectorFrame').checked)writePolyline('FRAME',clipPoly,'#6B7280',true);
+        else if(frameOnly)throw new Error('No visible features to export.');
         const dxf = serialize();
         if(onSave) await onSave();
         save(new Blob([dxf], {type:'application/dxf'}), 'Topomapper.dxf');
-        if(frameOnly)return 'This DXF contains only the frame. Enable contours or a loaded vector layer in 2D Preview. Choose PNG or SVG for shaded terrain.';
+        if(frameOnly)return 'This DXF contains only the frame. Enable contours or a loaded vector layer in 2D Preview. Choose PNG or shaded SVG for raster relief.';
       });
     };
 

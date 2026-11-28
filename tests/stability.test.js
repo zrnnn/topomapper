@@ -114,6 +114,16 @@ test('A long narrow selection uses a coarser terrain zoom within its 64-tile lim
   assert.ok(calls.length>0 && calls.length<=64);assert.equal(result.cols,160);assert.ok(result.rows>=2 && result.rows<160);assert.equal(result.h.length,result.rows*result.cols);assert.equal(result.min,0);
 });
 
+test('Larger elevation tiles share the 16 MiB decoded tile budget',async()=>{
+  const pixels=new Uint8ClampedArray(512*512*4);
+  for(let i=0;i<pixels.length;i+=4)pixels.set([128,0,0,255],i);
+  let calls=0;
+  const result=await loadTiles({sw:{lat:47,lng:8},ne:{lat:47.001,lng:12}},{rows:240,cols:900,tileSize:512,
+    fetchTile:async()=>{calls++;return pixels;}});
+  assert.ok(calls>0&&calls*pixels.byteLength<=16*1024*1024);
+  assert.equal(result.h.length,result.rows*result.cols);
+});
+
 test('A failed terrain batch starts no new downloads and emits no progress during fallback',async()=>{
   const messages=[];
   const pixels=new Uint8ClampedArray(256*256*4);

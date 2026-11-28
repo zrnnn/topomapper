@@ -4,7 +4,7 @@ import {PbfWriter} from 'pbf';
 import {decodeCityTile,stitchTileWater} from '../src/lib/city-tiles.js';
 import {yLatitude} from '../src/lib/terrain.js';
 import {previewBuffers} from '../src/lib/preview-buffers.js';
-function polygonTile(rings,name='water'){
+function polygonTile(rings,name='water',kind){
   const commands=[];let px=0,py=0;const zig=n=>n<0?-n*2-1:n*2;
   for(const ring of rings){
     commands.push(9,zig(ring[0][0]-px),zig(ring[0][1]-py));[px,py]=ring[0];
@@ -15,10 +15,27 @@ function polygonTile(rings,name='water'){
   const pbf=new PbfWriter();
   pbf.writeMessage(3,(_unused,layer)=>{
     layer.writeStringField(1,name);layer.writeVarintField(5,4096);layer.writeVarintField(15,2);
-    layer.writeMessage(2,(_unused,feature)=>{feature.writeVarintField(3,3);feature.writePackedVarint(4,commands);},null);
+    if(kind){
+      layer.writeStringField(3,'class');
+      layer.writeMessage(4,(_unused,value)=>value.writeStringField(1,kind),null);
+    }
+    layer.writeMessage(2,(_unused,feature)=>{
+      if(kind)feature.writePackedVarint(2,[0,0]);
+      feature.writeVarintField(3,3);feature.writePackedVarint(4,commands);
+    },null);
   },null);return pbf.finish();
 }
 const state={wMm:100,hMm:100,shape:'rect',includeMinorRoads:false,renderBbox:{sw:{lat:0,lng:0},ne:{lat:yLatitude(.25),lng:90}}};
+test('Built-up polygons feed 3D estimates without appearing as individual footprints or in 2D',()=>{
+  const ring=[[100,100],[900,100],[900,900],[100,900]];
+  const bytes=polygonTile([ring],'landuse','residential');
+  const tile={x:2,y:1,z:2};
+  const model=decodeCityTile(bytes,tile,{...state,outputMode:'3d'},{urbanFallback:true});
+  assert.equal(model.urbanAreas.length,1);
+  assert.deepEqual(model.data.buildings,[]);
+  assert.deepEqual(model.data.greenAreas,[]);
+  assert.deepEqual(decodeCityTile(bytes,tile,{...state,outputMode:'2d'},{urbanFallback:true}).urbanAreas,[]);
+});
 test('Vector water tiles preserve island holes and clip buffered geometry to the tile edge',()=>{
   const bytes=polygonTile([[[-10,-10],[4106,-10],[4106,4106],[-10,4106]],[[1024,1024],[1024,3072],[3072,3072],[3072,1024]]]);
   const result=decodeCityTile(bytes,{x:2,y:1,z:2},state);
