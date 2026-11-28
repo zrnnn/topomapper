@@ -53,7 +53,7 @@ export function isCompleteMapResponse(data){
   return !data?.remark && Array.isArray(data?.elements) &&
     data.elements.every(el=>Number.isSafeInteger(el?.id) && ['node','way','relation'].includes(el.type));
 }
-export async function requestMapData(query,{signal,progress=()=>{},fetchImpl=fetch,timeoutMs=MAP_REQUEST_TIMEOUT_MS,endpoints=MAP_PROVIDERS,preferLastSuccessful=true,budget,onBytes,firstResponseMs=FIRST_RESPONSE_MS}={}){
+export async function requestMapData(query,{signal,progress=()=>{},fetchImpl=fetch,timeoutMs=MAP_REQUEST_TIMEOUT_MS,endpoints=MAP_PROVIDERS,preferLastSuccessful=true,budget,onBytes,firstResponseMs=FIRST_RESPONSE_MS,maxBytes}={}){
   if(preferLastSuccessful)endpoints=rankProviders(endpoints);
   const errors=[];
   for(let i=0;i<endpoints.length;i++){
@@ -92,7 +92,7 @@ export async function requestMapData(query,{signal,progress=()=>{},fetchImpl=fet
           }
           let bytes;
           if (response.body || response.arrayBuffer) {
-            bytes = await readBounded(response,{budget,signal:controller.signal,
+            bytes = await readBounded(response,{maxBytes,budget,signal:controller.signal,
               onProgress:p=>progress(downloadDetail(endpoints[i],p))});
           }
           const data = bytes ? JSON.parse(new TextDecoder().decode(bytes)) : await response.json();

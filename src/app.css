@@ -315,7 +315,7 @@
 .model-advanced { margin:16px 0; padding:16px; border:1px solid #ffffff20; border-radius:14px; }.model-advanced summary { cursor:pointer; color:#e9bd78; margin-bottom:12px; }
 progress { width:100%; height:7px; accent-color:#efb460; border:0; border-radius:8px; margin:12px 0; }
 progress::-webkit-progress-bar { background:#34544a; border-radius:8px; }progress::-webkit-progress-value { background:#efb460; border-radius:8px; }
-.loader progress { width:100px; }#modelStatus { line-height:1.65; padding:8px 0; }
+#modelStatus { line-height:1.65; padding:8px 0; }
 .operation-panel { --state:#79b9ad; display:grid; gap:8px; padding:11px; border:1px solid color-mix(in srgb,var(--state) 38%,transparent); border-radius:14px; background:color-mix(in srgb,var(--state) 9%,#10191c); }
 .operation-panel[data-state="loading"] { --state:#efb460; }.operation-panel[data-state="success"] { --state:#70c49f; }.operation-panel[data-state="warning"] { --state:#efb460; }.operation-panel[data-state="error"] { --state:#ff8e80; }
 .operation-head { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:10px; }.operation-head>div { min-width:0; display:grid; gap:2px; }.operation-head strong { font-size:12px; color:#f1f5ef; }.operation-head span:not(.operation-icon):not(.operation-percent),.operation-head p { margin:0; font-size:11px; line-height:1.45; color:#b8c9c2; }
@@ -809,15 +809,6 @@ progress::-webkit-progress-bar { background:#34544a; border-radius:8px; }progres
     .export-side::-webkit-scrollbar-thumb { background: rgba(77,184,168,0.55); border-radius: 999px; }
     .export-side h2 { font-family: var(--font-display); letter-spacing: -0.5px; }
 
-    /* LOADER */
-    .loader {
-      position: fixed; top: 30px; left: 50%; transform: translateX(-50%);
-      background: rgba(18,22,24,0.92); padding: 14px 28px; border-radius: 40px; z-index: 9999; display: none; align-items: center; gap: 12px;
-      font-weight: 600; box-shadow: var(--shadow-soft); border: 1px solid var(--color-border);
-    }
-    .loader.active { display: flex; }
-    .spinner { width: 20px; height: 20px; border: 3px solid rgba(255,255,255,0.2); border-top-color: var(--color-primary); border-radius: 50%; animation: spin 0.8s infinite linear; }
-
     /* Motion */
     @keyframes spin { to { transform: rotate(360deg); } }
     @keyframes dockIn { from { opacity: 0; transform: translateY(10px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
@@ -967,37 +958,15 @@ progress::-webkit-progress-bar { background:#34544a; border-radius:8px; }progres
 .workspace-nav button:disabled { opacity:1; background:#172925; color:#70847b; cursor:not-allowed; }
 .workspace-nav button:disabled span { color:#65796f; }
 .workspace-preview-group { display:flex; border-left:1px solid #41534a; border-right:1px solid #41534a; padding:0 4px; }
-.workspace-activity { position:absolute; bottom:70px; left:50%; transform:translateX(-50%); z-index:90; width:min(620px,calc(100% - 32px)); box-sizing:border-box; padding:12px 16px; border:1px solid #536e61; border-radius:12px; background:#102522; box-shadow:0 8px 30px #0005; pointer-events:none; }
-.viewport > .workspace-activity { bottom:var(--workspace-bottom,32px); width:min(620px,var(--workspace-width,90%)); }
 .viewport > .workspace-nav { top:var(--workspace-top,84px); max-width:var(--workspace-width,90%); }
-.viewport > .workspace-nav, .viewport > .workspace-activity { z-index:600; left:var(--workspace-center,60%); }
-.workspace-activity-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; color:#edf3e8; font-size:13px; }
-.workspace-activity-heading span { color:#f0c58a; font:11px var(--font-mono); white-space:nowrap; }
-.workspace-activity[data-activity-state=loading] strong::before { content:''; display:inline-block; width:7px; height:7px; margin-right:8px; border-radius:50%; background:#efbf7b; animation:workspace-pulse 1s ease-in-out infinite alternate; }
-.workspace-activity progress { display:block; appearance:none; width:100%; height:9px; margin:9px 0 7px; border:0; border-radius:8px; overflow:hidden; background:#344b41; accent-color:#edbc77; }
-.workspace-activity progress::-webkit-progress-bar { background:#344b41; border-radius:8px; }
-.workspace-activity progress::-webkit-progress-value { background:#edbc77; border-radius:8px; transition:width .2s; }
-.workspace-activity progress::-moz-progress-bar { background:#edbc77; border-radius:8px; }
-.workspace-activity[data-activity-state=loading] progress:indeterminate { background:linear-gradient(90deg,#344b41 0%,#edbc77 45%,#344b41 75%); background-size:200% 100%; animation:workspace-working 1.6s linear infinite; }
-.workspace-activity progress:indeterminate::-webkit-progress-bar { background:transparent; }
-.workspace-activity p { margin:0; font:11px/1.5 var(--font-mono); color:#c6d9ce; overflow-wrap:anywhere; }
-.workspace-activity[data-activity-state=error] { border-color:#e58e79; }
-.workspace-activity[data-activity-state=error] strong { color:#ffb7a1; }
-.workspace-activity[data-activity-state=success] progress::-webkit-progress-value { background:#91c9a3; }
-.workspace-activity:not([data-activity-state=loading]) { box-shadow:0 4px 16px #0003; }
+.viewport > .workspace-nav { z-index:600; left:var(--workspace-center,60%); }
 .export-side .model-feedback { position:static; pointer-events:auto; margin:0 0 12px; }
 .preview-stage > .preview-zoom-controls { top:70px; }
-@keyframes workspace-working { to { background-position:-200% 0; } }
-@keyframes workspace-pulse { to { opacity:.3; } }
-@media(prefers-reduced-motion:reduce) { .workspace-activity progress, .workspace-activity strong::before { animation:none !important; } }
 @media(max-width:600px) {
   .workspace-nav { top:8px; max-width:calc(100% - 12px); padding:3px; gap:0; }
   .workspace-nav button { font-size:10px; padding:9px 7px; }
   .workspace-nav button span { display:none; }
   .workspace-preview-group { padding:0 2px; }
-  .workspace-activity { padding:8px 10px; bottom:57px; width:calc(100% - 20px); }
-  .workspace-activity p { font-size:10px; line-height:1.3; max-height:40px; overflow:auto; }
-  .workspace-activity-heading { font-size:11px; }
   .preview-stage > .preview-zoom-controls { top:52px; right:10px; }
 }
 /* MAPLIBRE CONTROLS */

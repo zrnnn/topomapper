@@ -1,4 +1,5 @@
 import {selectionPolicy} from './selection-policy.js';
+import {metresPerPrintMm} from './print-detail.js';
 
 export const LAYER_CHOICES=[
   ['terrain','Terrain relief','Elevation, shading and contour lines'],
@@ -7,7 +8,7 @@ export const LAYER_CHOICES=[
   ['rivers','Rivers','Rivers, streams and canals'],
   ['roads','Roads','Major roads and connecting streets'],
   ['minorRoads','Smaller streets','Residential and service roads'],
-  ['buildings','Buildings','Footprints and raised 3D buildings'],
+  ['buildings','Buildings','Footprints, raised buildings and linked 3D landmarks'],
   ['labels','Place names','Cities, towns and peaks (2D only)']
 ];
 export function selectedLayers(state){
@@ -37,10 +38,12 @@ export function mapCoverageNotice(missing){
   const names=LAYER_CHOICES.filter(([key])=>missing.includes(key)).map(([,name])=>name.toLowerCase());
   return 'Incomplete map coverage for '+names.join(', ')+'. You can download the available layers now or use Retry map layers for another attempt.';
 }
-export function layerWarning(bounds,mode,layers){
-  const policy=selectionPolicy(bounds,mode),heavy=[];
-  if(layers.buildings&&!policy.buildingsRecommended)heavy.push('buildings');
-  if(layers.roads&&layers.minorRoads&&!policy.minorRoadsRecommended)heavy.push('smaller streets');
-  if(!heavy.length&&!policy.overviewRecommended)return '';
-  return `${policy.km2.toFixed(1)} km² selected. ${heavy.length?`Loading ${heavy.join(' and ')} over this area can be very slow or exhaust browser memory. `:''}${layers.buildings&&policy.overviewRecommended?'City maps prioritize mapped landmarks and larger printable footprints, up to 2,500. ':''}Loading can take up to 5 minutes and may time out; download and geometry limits still apply. Turn off unneeded layers to reduce the load.`;
+export function layerWarning(bounds,mode,layers,width=200){
+  const policy=selectionPolicy(bounds,mode);
+  const metres=metresPerPrintMm(bounds,width);
+  if(metres<18&&!policy.overviewRecommended)return '';
+  const messages=[];
+  if(layers.buildings)messages.push('Larger buildings are kept. Dense groups of small footprints may become single blocks.');
+  if(mode==='3d'&&layers.roads)messages.push('Streets below 0.5 mm on the print are skipped.');
+  return messages.length?`City-scale detail · 1 mm covers about ${Math.round(metres)} m. ${messages.join(' ')}`:'';
 }

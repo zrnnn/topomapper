@@ -36,7 +36,9 @@ test('Corrected sea footprint survives 3D fusion and every model export',async()
   const engine=await init();engine.setup();
   const state={wMm:100,hMm:100,shape:'rect',terrainData:{cols:2,rows:2,h:[0,0,0,0],delta:0},renderBbox:{sw:{lat:0,lng:0},ne:{lat:.01,lng:.01}},osmData:{waterAreas:coastlineAreas([bay.slice().reverse()],frame)}};
   const model=await buildModel(engine,state,{...defaultModel(),width:100,resolution:40,buildings:false,roads:false,water:true,terrain:false});
-  assert.ok(Math.abs(model.volume-(10000*2+7000*.3))<.1);
+  // The narrow ground rim leaves the coastline and bay intact.
+  const seaInsideRim=99.88**2-49.94*60;
+  assert.ok(Math.abs(model.volume-(10000*2+seaInsideRim*.15))<.1);
   for(const format of ['3mf','stl','obj'])assert.ok((await exportModel(model,format)).blob.size>0);
   const edges=new Map();for(const tri of model.mesh.t)for(let i=0;i<3;i++){const a=tri[i],b=tri[(i+1)%3],k=[a,b].sort((x,y)=>x-y).join(':');edges.set(k,(edges.get(k)||0)+1);}
   assert.ok([...edges.values()].every(n=>n===2));

@@ -10,7 +10,7 @@ export function createMapTileSession(bounds,{tileAreaKm2=9,minSide=1}={}) {
   return {pending:tiles.map(bounds=>({bounds,depth:0,weight:1/tiles.length})),elements:new Map(),done:0,covered:0,total:tiles.length,bytes:0};
 }
 
-export async function loadMapTiles(session,{request,signal,progress=()=>{},concurrency=1}={}) {
+export async function loadMapTiles(session,{request,signal,progress=()=>{},concurrency=1,maxTiles=16}={}) {
   const check=()=>{if(signal?.aborted)throw new DOMException('Cancelled','AbortError');};
   let fatal=null;
   const worker=async lane=>{while(session.pending.length&&!fatal){
@@ -25,7 +25,7 @@ export async function loadMapTiles(session,{request,signal,progress=()=>{},concu
       if(data.remark||!Array.isArray(data.elements))throw new Error('Incomplete map tile');
     }catch(error){
       if(signal?.aborted){session.pending.unshift(tile);fatal=error;break;}
-      if(mapFailure(error)!=='size'||tile.depth>=1||session.total+3>16){session.pending.unshift(tile);fatal=error;break;}
+      if(!['size','timeout'].includes(mapFailure(error))||tile.depth>=2||session.total+3>maxTiles){session.pending.unshift(tile);fatal=error;break;}
       const children=splitArea(tile.bounds,4).map(bounds=>({bounds,depth:tile.depth+1,weight:tile.weight/4}));
       session.pending.unshift(...children);session.total+=3;
       report('Tile unavailable · splitting only this tile into four smaller requests');

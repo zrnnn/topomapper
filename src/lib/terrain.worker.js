@@ -1,21 +1,27 @@
 import {loadTerrain} from './terrain.js';
 import manifoldWasm from 'manifold-3d/manifold.wasm?url';
 let enginePromise;
+function getEngine(){
+  enginePromise??=import('manifold-3d').then(({default:init})=>init({locateFile:()=>manifoldWasm})).then(engine=>{engine.setup();return engine;});
+  return enginePromise;
+}
 self.onmessage=async({data:{type,payload}})=>{
   try {
     let result;
     if(type==='terrain') result=await loadTerrain(payload,{rows:payload.rows??160,cols:payload.cols??160,progress:progress=>self.postMessage({progress})});
     else if(type==='map') {
       const {loadMapLayers}=await import('./map-pipeline.js');
-      result=await loadMapLayers(payload.state,{...payload.options,progress:progress=>self.postMessage({progress})});
+      result=await loadMapLayers(payload.state,{...payload.options,progress:progress=>self.postMessage({progress}),
+        landmarkLoader:async (state,options)=>{
+          const {loadLandmarkModels}=await import('./landmark-models.js');
+          return loadLandmarkModels(state,{...options,getEngine});
+        }});
     } else if(type==='model-preview') {
-      const {buildQuickModel}=await import('./quick-model.js');
-      result=buildQuickModel(payload.state,payload.settings);
+      const [engine,{buildQuickModel}]=await Promise.all([getEngine(),import('./quick-model.js')]);
+      result=buildQuickModel(engine,payload.state,payload.settings);
     } else if(type==='model') {
       self.postMessage({progress:{percent:2,detail:'Starting solid-modeling engine'}});
-      const [{default:init},{buildModel}]=await Promise.all([import('manifold-3d'),import('./model.js')]);
-      enginePromise??=init({locateFile:()=>manifoldWasm}).then(engine=>{engine.setup();return engine;});
-      const engine=await enginePromise;
+      const [engine,{buildModel}]=await Promise.all([getEngine(),import('./model.js')]);
       result=await buildModel(engine,payload.state,payload.settings,progress=>self.postMessage({progress}));
     } else if(type==='model-export') {
       self.postMessage({progress:'Encoding model file…'});
@@ -25,7 +31,7 @@ self.onmessage=async({data:{type,payload}})=>{
     const transfers=[];
     if(type==='model-preview'||(type==='model' && payload.display!==false)){
       const {previewBuffers}=await import('./preview-buffers.js');
-      result.display=previewBuffers(result.mesh);
+      result.display=previewBuffers(result.mesh,result.parts);
       transfers.push(result.display.positions.buffer,result.display.colors.buffer);
       if(type==='model-preview')delete result.mesh;
     }

@@ -1,6 +1,6 @@
 import {ringBounds,simplifyPolyline} from './geometry.js';
 import {prepareBuildingLod,limitCityFootprints} from './buildings.js';
-import {roadPoints} from './road-style.js';
+import {roadClassScale,roadPoints} from './road-style.js';
 
 const linePoints=data=>['roadLines','waterLines'].reduce((sum,key)=>sum+(data[key]||[]).reduce((n,line)=>n+roadPoints(line).length,0),0);
 const recordPoints=record=>record.polygons.reduce((sum,polygon)=>sum+polygon.reduce((n,ring)=>n+ring.length,0),0);
@@ -34,7 +34,7 @@ const simplifyData=(data,tolerance,minBuildingArea,maxBuildings,minSize)=>{
   return result;
 };
 
-export function applyMapPointBudget(data,{maxPoints=80000,minBuildingArea=1.5,maxBuildings=2500,fitBuildings=false,minSize=0}={}) {
+export function applyMapPointBudget(data,{maxPoints=80000,minBuildingArea=1.5,maxBuildings=2500,fitBuildings=false,fitOverlays=false,minSize=0}={}) {
   const originalPoints=countMapPoints(data);
   let result=data,tolerance=Math.max(.04,minSize/2);
   const maxTolerance=fitBuildings?.2:1.28;
@@ -42,6 +42,31 @@ export function applyMapPointBudget(data,{maxPoints=80000,minBuildingArea=1.5,ma
     result=simplifyData(data,tolerance,minBuildingArea,maxBuildings,minSize);
     if(countMapPoints(result)<=maxPoints || tolerance>=maxTolerance)break;
     tolerance=Math.min(maxTolerance,tolerance*2);
+  }
+  let omittedOverlays=0;
+  if(fitOverlays && countMapPoints(result)>maxPoints){
+    // Spend a per-layer share first so a dense street network cannot evict
+    // lakes or parks. Keep major roads and the largest visible areas first.
+    const fields=['waterAreas','greenAreas','waterLines','roadLines'];
+    const populated=fields.filter(key=>result[key]?.length);
+    let remaining=Math.max(0,maxPoints);
+    for(const [i,key] of populated.entries()){
+      const polygon=key.endsWith('Areas');
+      const cost=polygon?recordPoints:line=>roadPoints(line).length;
+      const priority=entry=>{
+        if(key==='roadLines')return roadClassScale(entry.roadClass)*1e5+cost(entry);
+        const points=polygon?entry.polygons[0][0]:roadPoints(entry);
+        const bounds=ringBounds(points);
+        return Math.hypot(bounds.maxX-bounds.minX,bounds.maxY-bounds.minY);
+      };
+      const sorted=result[key].map(item=>({item,points:cost(item),rank:priority(item)})).sort((a,b)=>b.rank-a.rank);
+      let available=Math.floor(remaining/(populated.length-i));
+      result[key]=sorted.flatMap(({item,points})=>{
+        if(points>available){omittedOverlays++;return [];}
+        available-=points;remaining-=points;return [item];
+      });
+    }
+    result.buildings=limitCityFootprints(result.buildings,remaining,maxBuildings);
   }
   let omittedForBudget=0;
   if(fitBuildings && countMapPoints(result)>maxPoints){
@@ -52,5 +77,5 @@ export function applyMapPointBudget(data,{maxPoints=80000,minBuildingArea=1.5,ma
   }
   const points=countMapPoints(result);
   if(points>maxPoints)throw new Error(`Map geometry exceeds the ${maxPoints.toLocaleString()} point display budget. Use city overview or select a smaller area.`);
-  return {data:result,stats:{originalPoints,points,tolerance,omittedForBudget}};
+  return {data:result,stats:{originalPoints,points,tolerance,omittedForBudget,omittedOverlays}};
 }

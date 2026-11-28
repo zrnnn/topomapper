@@ -6,9 +6,9 @@ import {readBounded,downloadDetail} from '../src/lib/data-budget.js';
 test('Workflow steps are unavailable until ready, and locked during work',()=>{
   let result=workflowAvailability();
   assert.equal(result.area.current,true);assert.equal(result.area.disabled,false);
-  for(const key of ['2d','3d','export'])assert.equal(result[key].disabled,true);
-  result=workflowAvailability({ready:true,view:'preview',mode:'3d'});
-  assert.equal(result['3d'].current,true);assert.equal(result.export.disabled,false);
+  for(const key of ['layers','preview','export'])assert.equal(result[key].disabled,true);
+  result=workflowAvailability({ready:true,view:'preview'});
+  assert.equal(result.preview.current,true);assert.equal(result.export.disabled,false);
   result=workflowAvailability({ready:true,busy:true});
   assert.equal(result.export.disabled,true);assert.equal(result.area.disabled,false);
   result=workflowAvailability({ready:true,exportBusy:true});
@@ -27,18 +27,39 @@ test('Stream progress reports real byte counts without inventing compressed tota
 });
 test('Active loading takes priority over ready previews, and context restores after navigation',()=>{
   const nodes=new Map();
-  const card={dataset:{},querySelector(selector){if(!nodes.has(selector))nodes.set(selector,{textContent:'',value:0,setAttribute(){},removeAttribute(){this.value=null;}});return nodes.get(selector);}};
+  const card={dataset:{},open:false,showModal(){this.open=true;},close(){this.open=false;},
+    querySelector(selector){if(!nodes.has(selector))nodes.set(selector,{textContent:'',value:0,setAttribute(){},removeAttribute(){this.value=null;}});return nodes.get(selector);}};
   const status=createWorkspaceStatus({querySelectorAll:selector=>selector==='.workspace-activity'?[card]:[]});
   try{
     status.update('area',{title:'Downloading terrain',detail:'source.test',percent:12});
-    status.update('area',{title:'Downloading terrain',percent:25,etaSeconds:12});
+    let cancelled=0;
+    status.update('area',{title:'Downloading terrain',percent:25,etaSeconds:12,cancel:()=>cancelled++});
+    assert.equal(card.open,true);
     assert.match(nodes.get('[data-activity-value]').textContent,/25%.*15 s left in batch/);
     status.update('model',{state:'success',title:'Quick preview ready'});
     assert.equal(nodes.get('[data-activity-title]').textContent,'Downloading terrain');
+    nodes.get('[data-activity-cancel]').onclick();
+    assert.equal(cancelled,1);
+    assert.equal(nodes.get('[data-activity-detail]').textContent,'Cancelling…');
     status.update('area',{state:'success',title:'Area ready',percent:100});
+    assert.equal(card.open,false);
     status.update('export',{state:'success',title:'Export ready',percent:100});
     status.focus('model');assert.equal(nodes.get('[data-activity-title]').textContent,'Quick preview ready');
     status.update('preview',{title:'Rendering'});assert.equal(nodes.get('progress').value,null);
     status.clear('preview');status.focus('area');assert.equal(nodes.get('[data-activity-title]').textContent,'Area ready');
   }finally{status.dispose();}
+});
+
+test('The five-step wizard exposes only reached setup and preview steps',()=>{
+  const begin=workflowAvailability({wizard:'area'});
+  assert.equal(begin.area.current,true);
+  assert.equal(begin.format.disabled,false);
+  assert.equal(begin.layers.disabled,true);
+  assert.equal(begin.preview.disabled,true);
+  const setup=workflowAvailability({wizard:'layers'});
+  assert.equal(setup.layers.current,true);
+  assert.equal(setup.format.complete,true);
+  const ready=workflowAvailability({wizard:'area',ready:true,view:'preview',step:'3'});
+  assert.equal(ready.export.current,true);
+  assert.ok(ready.preview.complete&&!ready.preview.disabled);
 });

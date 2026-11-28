@@ -7,7 +7,7 @@ const remember=(key,data)=>{
   if(data.byteLength>8*1024*1024)return;
   if(memory.has(key))bytes-=memory.get(key).data.byteLength;
   memory.delete(key);memory.set(key,{data,time:Date.now()});bytes+=data.byteLength;
-  while(bytes>LIMIT||memory.size>64){const [old,item]=memory.entries().next().value;memory.delete(old);bytes-=item.data.byteLength;}
+  while(bytes>LIMIT||memory.size>384){const [old,item]=memory.entries().next().value;memory.delete(old);bytes-=item.data.byteLength;}
 };
 async function storageKey(key){
   const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key));
@@ -25,7 +25,7 @@ export async function cachedBytes(key){
   }catch{return null;}
 }
 let writes=Promise.resolve();
-let pendingBytes=0;
+let pendingBytes=0,written=0;
 export async function cacheBytes(key,data){
   remember(key,data);
   if(data.byteLength>8*1024*1024||typeof caches==='undefined'||pendingBytes+data.byteLength>LIMIT)return;
@@ -34,11 +34,12 @@ export async function cacheBytes(key,data){
   writes=writes.catch(()=>{}).then(async()=>{
     const cache=await caches.open('topomapper-geography-v1');
     await cache.put(await storageKey(key),new Response(data,{headers:{'x-saved-at':String(Date.now()),'x-bytes':String(data.byteLength)}}));
+    if(++written%24!==1)return;
     const keys=await cache.keys();let retained=0;
     let count=0;
     for(const request of keys.reverse()){
       const entry=await cache.match(request);retained+=Number(entry.headers.get('x-bytes'))||0;
-      if(++count>128||retained>64*1024*1024||Date.now()-Number(entry.headers.get('x-saved-at'))>TTL)await cache.delete(request);
+      if(++count>384||retained>64*1024*1024||Date.now()-Number(entry.headers.get('x-saved-at'))>TTL)await cache.delete(request);
     }
   });
   try { await writes.catch(()=>{}); } finally { pendingBytes-=data.byteLength; }

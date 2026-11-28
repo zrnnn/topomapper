@@ -1,49 +1,70 @@
-import earcut,{flatten} from 'earcut';
-import {modelInput,validateModelSettings,terrainReliefHeight,roadRings,MATERIAL_INLAY_MM,BOTTOM_SKIN_MM} from './model.js';
-import {buildTerrainMesh} from './mesh.js';
+import {modelInput,validateModelSettings,terrainReliefHeight,surfaceSections,modelColor,MATERIAL_INLAY_MM,BOTTOM_SKIN_MM} from './model.js';
+import {buildTerrainMesh,terrainBand,manifoldMesh} from './mesh.js';
 import {buildBuildingMeshes} from './building-mesh.js';
-import {createGeometry} from './geometry.js';
+import {roadPoints} from './road-style.js';
 
-// Display geometry only: no Boolean intersections or union. Export always uses
-// buildModel and its closed-solid checks, never this overlapping preview mesh.
-export function buildQuickModel(state,settings){
+const MAX_PREVIEW_TRIANGLES=250000;
+
+// Draw only the up-facing boundary of each cut band. Its lower faces are
+// inside the terrain, and projected layer masks are already disjoint.
+function drapedTop(solid){
+  const raw=solid.getMesh(),stride=raw.numProp;
+  const v=[],t=[],indices=new Map();
+  const vertex=index=>{
+    if(!indices.has(index)){
+      const j=index*stride;
+      indices.set(index,v.push(Array.from(raw.vertProperties.subarray(j,j+3)))-1);
+    }
+    return indices.get(index);
+  };
+  for(let i=0;i<raw.triVerts.length;i+=3){
+    const a=raw.triVerts[i],b=raw.triVerts[i+1],c=raw.triVerts[i+2];
+    const p=a*stride,q=b*stride,r=c*stride,coords=raw.vertProperties;
+    const area=(coords[q]-coords[p])*(coords[r+1]-coords[p+1])-(coords[q+1]-coords[p+1])*(coords[r]-coords[p]);
+    if(area>1e-9)t.push([vertex(a),vertex(b),vertex(c)]);
+  }
+  return {v,t};
+}
+
+export function buildQuickModel(engine,state,settings){
   validateModelSettings(settings);
   const input=modelInput(state,settings),s=input.state;
   const reliefHeight=terrainReliefHeight(s,settings.relief);
-  const geometry=createGeometry(s),mesh={v:[],t:[],colors:[]};
+  const mesh={v:[],t:[],colors:[]};
   const add=(part,color)=>{
-    if(mesh.t.length+part.t.length>250000)throw new Error('Preview geometry is too large. Reduce detail or disable a layer.');
+    if(mesh.t.length+part.t.length>MAX_PREVIEW_TRIANGLES)throw new Error('Preview geometry is too large. Reduce detail or disable a layer.');
     const offset=mesh.v.length;
     for(const v of part.v)mesh.v.push([v[0],s.hMm-v[1],v[2]]);
     for(const tri of part.t){mesh.t.push(tri.map(i=>i+offset).reverse());mesh.colors.push(color);}
   };
   const terrain=buildTerrainMesh(s,{resolution:Math.min(settings.resolution,80),targetHeight:reliefHeight,base:settings.base});
-  add(terrain,'#D4D6C8');
-  const surface=(polygon,rise,color)=>{
-    const clean=polygon.map(ring=>{
-      const first=ring[0],last=ring.at(-1);
-      return first&&last&&first[0]===last[0]&&first[1]===last[1]?ring.slice(0,-1):ring;
-    });
-    const flat=flatten(clean),indices=earcut(flat.vertices,flat.holes,2);
-    const part={v:clean.flat().map(([x,y])=>[x,y,settings.base+rise+(s.terrainData.delta?geometry.getZInterpolated(x/s.wMm,y/s.hMm)*reliefHeight/s.terrainData.delta:0)]),t:[]};
-    for(let i=0;i<indices.length;i+=3)part.t.push(indices.slice(i,i+3));add(part,color);
-  };
-  for(const [key,color] of [['green','#91AA85'],['water','#6A9EA9']])
-    for(const record of input[key])for(const polygon of record.polygons)surface(polygon,settings.areaRise,color);
-  const frame=geometry.getClipPolygon();
-  for(const [key,width,rise,color] of [['rivers',settings.roadWidth*.8,settings.areaRise,'#6A9EA9'],['roads',settings.roadWidth,settings.roadRise,'#536C68']])
-    for(const ring of roadRings(input[key],width)){
-      const clipped=geometry.clipPolygon(ring,frame);
-      if(clipped.length>=3)surface([clipped],rise,color);
+  add(terrain,modelColor(settings,'terrain'));
+
+  const linePoints=[...input.roads,...input.rivers].reduce((sum,line)=>sum+roadPoints(line).length,0);
+  const joinSegments=linePoints>12000?5:undefined;
+  const owned=[],bands=new Map(),keep=object=>{owned.push(object);return object;};
+  try{
+    for(const {section,riseMm:rise,color} of surfaceSections(engine,input,settings,keep,{joinSegments})){
+      if(!bands.has(rise)){
+        const band=terrainBand(terrain,z=>z+rise,z=>Math.max(BOTTOM_SKIN_MM,z-MATERIAL_INLAY_MM));
+        bands.set(rise,keep(manifoldMesh(engine,band)));
+      }
+      const prism=keep(section.extrude(settings.base+reliefHeight+rise+1));
+      const solid=keep(bands.get(rise).intersect(prism));
+      if(solid.status()!=='NoError')throw new Error('A map layer could not follow the terrain. Try a smaller area or turn the layer off.');
+      add(drapedTop(solid),color);
     }
-  if(settings.buildings)for(const {mesh:building} of buildBuildingMeshes(s,input.buildings,{surface:terrain.surface,buildingScale:settings.buildingScale,fallbackHeight:settings.fallbackHeight})){
+  }finally{owned.reverse().forEach(object=>object.delete());}
+  const buildings=settings.buildings?buildBuildingMeshes(s,input.buildings,{surface:terrain.surface,buildingScale:settings.buildingHeight/100,fallbackHeight:settings.fallbackHeight}):[];
+  const buildingColor=modelColor(settings,'buildings');
+  for(const {mesh:building} of buildings){
     const roof=building.v.at(-1)[2];
     for(const v of building.v){
       if(v[2]>0)continue;
       const ground=terrain.surface.heightAt(v[0],v[1]);
       v[2]=Math.min(roof-.001,Math.max(BOTTOM_SKIN_MM,ground-MATERIAL_INLAY_MM));
     }
-    add(building,'#DDA95E');
+    add(building,buildingColor);
   }
-  return {mesh,width:s.wMm,height:s.hMm,reliefHeight,triangles:mesh.t.length,counts:Object.fromEntries(['buildings','roads','water','green','rivers'].map(key=>[key,input[key].length])),buildingStats:input.buildingStats,settings:{...settings},previewOnly:true};
+  return {mesh,width:s.wMm,height:s.hMm,reliefHeight,triangles:mesh.t.length,counts:Object.fromEntries(['buildings','roads','water','green','rivers'].map(key=>[key,input[key].length])),landmarkCount:input.buildings.filter(b=>b.landmarkModel).length,buildingStats:input.buildingStats,narrowRoads:input.narrowRoads,settings:{...settings},previewOnly:true};
 }

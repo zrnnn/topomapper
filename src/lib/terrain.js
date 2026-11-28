@@ -52,7 +52,8 @@ export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress
   let frame=extent(zoom);
   while((frame.right-frame.left+1)*(frame.bottom-frame.top+1)>64)frame=extent(--zoom);
   if(zoom<targetZoom)progress('Using lower-resolution elevation tiles to fit the long frame within the 64-tile limit');
-  const {size,x0,x1,y0,y1}=frame,tiles=new Map(),jobs=[];
+  const {size,x0,x1,y0,y1}=frame,tiles=new Map(),jobs=[],cacheCandidates=[];
+  let candidateBytes=0;
   for(let y=frame.top;y<=frame.bottom;y++)for(let x=frame.left;x<=frame.right;x++)jobs.push({x,y});
   const batch=new AbortController(),signal=batch.signal;
   const started=performance.now();
@@ -61,8 +62,8 @@ export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress
     ...batchProgress(done,jobs.length,performance.now()-started)});
   const getTile=fetchTile || (async (z,x,y)=>{
     const url=tileUrl(z,x,y);
-    // Older caches may contain HTTP 200 error pages saved before image decoding.
-    const key='terrain-image-v2:'+url;
+    // The previous cache could include images with unusable elevation samples.
+    const key='terrain-image-v3:'+url;
     let bytes=await cachedBytes(key);
     signal.throwIfAborted();
     const detail=text=>{if(!signal.aborted)report(text);};
@@ -74,7 +75,10 @@ export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress
     } else detail(`Using cached terrain · ${done}/${jobs.length} tiles ready`);
     detail(`Decoding terrain tile · ${done}/${jobs.length} tiles ready`);
     const pixels=await decodeImage(new Blob([bytes],{type:tileSize===512?'image/webp':'image/png'}),tileSize);
-    if(!cached)void cacheBytes(key,bytes);
+    if(!cached && candidateBytes+bytes.byteLength<=16*1024*1024){
+      cacheCandidates.push({key,bytes});
+      candidateBytes+=bytes.byteLength;
+    }
     return pixels;
   });
   try{
@@ -106,7 +110,10 @@ export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress
     const ix=Math.floor(x),iy=Math.floor(y),tx=x-ix,ty=y-iy;
     heights[r*cols+c]=(sample(ix,iy)*(1-tx)+sample(ix+1,iy)*tx)*(1-ty)+(sample(ix,iy+1)*(1-tx)+sample(ix+1,iy+1)*tx)*ty;
   }
-  return normalizeTerrain(heights,rows,cols,`${source} · ${cols} × ${rows} samples`);
+  const terrain=normalizeTerrain(heights,rows,cols,`${source} · ${cols} × ${rows} samples`);
+  checkTerrainJumps(terrain,bounds);
+  for(const {key,bytes} of cacheCandidates)void cacheBytes(key,bytes);
+  return terrain;
 }
 export const loadMapterhorn=(bounds,options={})=>loadTiles(bounds,{...options,tileSize:512,maxZoom:12,source:'Mapterhorn terrain',tileUrl:(z,x,y)=>`https://tiles.mapterhorn.com/${z}/${x}/${y}.webp`});
 export async function loadLookup(bounds, {progress=()=>{}, fetchBatch}={}) {
@@ -153,13 +160,14 @@ function checkTerrainJumps(terrain,{sw,ne}){
 export async function loadTerrain(bounds, {primary=loadTiles,secondary=primary===loadTiles?loadMapterhorn:null,fallback=loadLookup,progress=()=>{},rows=160,cols=160}={}) {
   validateBounds(bounds);
   const errors=[];
-  for(const provider of [primary,secondary,fallback].filter(Boolean)){
+  const sources=[[primary,'Mapzen terrain'],[secondary,'Mapterhorn terrain'],[fallback,'Open-Elevation']];
+  for(const [provider,name] of sources.filter(([provider])=>provider)){
     try{
       const terrain=await provider(bounds,{progress,rows,cols});
-      checkTerrainJumps(terrain,bounds);
+      if(provider!==loadTiles&&provider!==loadMapterhorn)checkTerrainJumps(terrain,bounds);
       return terrain;
     }
-    catch(error){errors.push(error.message);progress(`${error.message} · Looking for another elevation provider…`);}
+    catch(error){errors.push(`${name}: ${error.message||error.name||'Unknown error'}`);progress(`${errors.at(-1)} · Looking for another elevation provider…`);}
   }
-  throw new Error('Elevation services could not be reached or returned invalid data. Your previous preview is preserved. '+errors.join(' · '));
+  throw new Error('No elevation source returned usable terrain. '+errors.join(' · '));
 }

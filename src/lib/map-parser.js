@@ -1,11 +1,11 @@
 import {parseBuildings,parseAreas,coastlineAreas,joinCoastlines} from './buildings.js';
 import {latitudeY} from './terrain.js';
 import {createGeometry} from './geometry.js';
-import {roadRecord} from './road-style.js';
+import {roadRecord,riverRecord} from './road-style.js';
 import {MAP_QUERY_TIMEOUT_SECONDS} from './map-service.js';
 import {areaPlan} from './area-plan.js';
 import {selectedLayers} from './layer-selection.js';
-    export const buildOverpassQuery = (state,bbox,buildingPerimeter,stage) => {
+    export const buildOverpassQuery = (state,bbox,buildingPerimeter,stage,{limit,landmarks=false}={}) => {
       const layers=selectedLayers(state);
       const parts=layers.buildings && state.outputMode==='3d' && !state.cityOverview &&
         areaPlan(state.renderBbox).km2<=1;
@@ -18,10 +18,17 @@ import {selectedLayers} from './layer-selection.js';
         buildings:layers.buildings?`way["building"]["building"!="no"](${bbox})${state.cityOverview?`(if:length()>=${buildingPerimeter})`:''};${state.cityOverview?'':`relation["building"]["building"!="no"](${bbox});`}${parts?`way["building:part"]["building:part"!="no"](${bbox});relation["building:part"]["building:part"!="no"](${bbox});`:''}`:''
       };
       statements.areas=statements.water+statements.green+statements.labels;
+      if(landmarks){
+        statements.buildings=['way','relation'].map(type=>[
+          `${type}["building"]["building"~"^(cathedral|castle|monument|stadium)$"](${bbox});`,
+          `${type}["building"]["wikidata"](${bbox});`,
+          `${type}["building"]["height"](${bbox})(if:number(t["height"])>=30);`
+        ].join('')).join('');
+      }
       if(!layers.rivers)statements.rivers='';
       if(!layers.roads)statements.roads='';
       const requested=Array.isArray(stage)?stage:[stage];
-      return `[out:json][maxsize:67108864][timeout:${MAP_QUERY_TIMEOUT_SECONDS}];(${requested.map(name=>statements[name]||'').join('')});out geom;`;
+      return `[out:json][maxsize:67108864][timeout:${MAP_QUERY_TIMEOUT_SECONDS}];(${requested.map(name=>statements[name]||'').join('')});out geom${limit?` ${limit}`:''};`;
     };
 
 
@@ -77,8 +84,8 @@ export function parseMapStage(elements,state,stage){
         if(points.length>=2){
           if(coast)coasts.push(points);
           else for(const segment of geometry.clipPolylineToPolygon(points,frame)){
-            if(road)data.roadLines.push(roadRecord(segment,t.highway));
-            else data.waterLines.push(segment);
+            if(road)data.roadLines.push(roadRecord(segment,t.highway,t.width));
+            else data.waterLines.push(riverRecord(segment,t.waterway,t.width));
           }
         }
         points=[];

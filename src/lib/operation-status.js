@@ -1,12 +1,31 @@
 const clean = value => String(value || '').replace(/\s+/g,' ').trim().slice(0,240);
 
+export const errorDetail = (error,limit=1000) => String(error?.message||error||'')
+  .replace(/https?:\/\/[^\s<>"']+/g,url=>{
+    try{return new URL(url).hostname;}catch{return '[provider URL]';}
+  })
+  .replace(/\s+/g,' ').trim().slice(0,limit);
+
+const stageErrors={
+  frame:['The selected area is invalid','Adjust the frame or choose a smaller area, then continue again.'],
+  terrain:['Elevation could not be loaded','Retry elevation or turn off Terrain relief to use a flat base.'],
+  map:['Map layers could not be loaded','Retry the missing layers. You can use any layers that already loaded.'],
+  preview:['The map preview could not be drawn','Retry the preview. If it fails again, reduce the preview detail.'],
+  startup:['Topomapper could not start','Reload the page. If the error persists, check the message below.']
+};
+
 export function describeError(error, context='operation') {
-  const raw=clean(error?.message || error), lower=raw.toLowerCase();
-  if(error?.name==='AbortError'||/cancelled|aborted/.test(lower)) return {kind:'cancelled',title:'Cancelled',message:'The operation was stopped. Your last successful result is still available.',action:'Start it again when you are ready.',technical:raw};
+  const technical=errorDetail(error),raw=clean(technical),lower=technical.toLowerCase();
+  if(error?.name==='AbortError'||/^(?:the operation was )?cancelled[.!]?$/.test(lower)) return {kind:'cancelled',title:'Cancelled',message:'The operation was stopped. Your last successful result is still available.',action:'Start it again when you are ready.',technical:raw};
+  if(stageErrors[context]){
+    const [title,action]=stageErrors[context];
+    const kind=/429|rate.?limit|quota/.test(lower)?'limit':/timed out|timeout|stalled/.test(lower)?'timeout':context;
+    return {kind,title,message:technical||'No error details were returned.',action,technical};
+  }
   if(/^check |use a value between|invalid setting/.test(lower))return {kind:'settings',title:'Check the model settings',message:raw,action:'Change the indicated field in 3D settings and prepare the model again.',technical:raw};
   if(/png (encoding|rendering)/.test(lower))return {kind:'export',title:'PNG could not be saved',message:raw,action:'Choose a smaller PNG size in Export, or download the editable SVG.',technical:raw};
-  if(/401|403/.test(lower))return {kind:'access',title:'The provider denied access',message:raw,action:'Check the personal API key in Frame & Dimensions or switch to the public services and retry.',technical:raw};
-  if(/429|406|quota|rate.?limit/.test(lower))return {kind:'limit',title:'Provider request limit reached',message:raw,action:'Wait and retry missing layers, or choose another Overpass endpoint in Frame & Dimensions. Loaded layers are available for export.',technical:raw};
+  if(/401|403/.test(lower))return {kind:'access',title:'The provider denied access',message:raw,action:'Check the personal API key in Shape and size or switch to the public services and retry.',technical:raw};
+  if(/429|406|quota|rate.?limit/.test(lower))return {kind:'limit',title:'Provider request limit reached',message:raw,action:'Wait and retry missing layers, or choose another Overpass endpoint in Shape and size. Loaded layers are available for export.',technical:raw};
   if(/memory|allocation|too large|exceeds|budget|over 3,000|150,000|40,000|maxsize/.test(lower))return {kind:'size',title:'Selection exceeds the detail budget',message:raw,action:'Turn off smaller streets or buildings, or frame a smaller area and reload.',technical:raw};
   if(/timed out|timeout|time limit|took too long|stalled/.test(lower))return {kind:'timeout',title:context==='model'?'Model preparation timed out':'Loading timed out',message:raw,action:context==='model'?'Choose Draft or Balanced mesh quality, then prepare again.':'Retry the missing layers. For elevation failures, turn off Terrain relief to continue on a flat base.',technical:raw};
   if(/network|fetch|http|service|elevation|overpass|map data|terrain coverage|offline/.test(lower))return {kind:'network',title:/elevation|terrain coverage/.test(lower)?'Elevation could not be loaded':'Map service unavailable',message:raw,action:/elevation|terrain coverage/.test(lower)?'Retry elevation or choose layers and turn off Terrain relief for a flat base.':'Check your connection and retry missing layers. You can export the data already loaded.',technical:raw};

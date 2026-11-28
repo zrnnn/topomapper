@@ -16,8 +16,8 @@ export function createTerrainSurface(state,{resolution=160,targetHeight=10,base=
   const res=meshResolution(state,resolution);
   const step=Math.max(state.wMm,state.hMm)/res;
   const isRectangle=rectangular(state.shape);
-  const cols=isRectangle?(scale?Math.ceil(state.wMm/step)+1:2):res+1;
-  const rows=isRectangle?(scale?Math.ceil(state.hMm/step)+1:2):res+1;
+  const cols=scale?(isRectangle?Math.ceil(state.wMm/step)+1:res+1):2;
+  const rows=scale?(isRectangle?Math.ceil(state.hMm/step)+1:res+1):2;
   const stepX=state.wMm/(cols-1),stepY=state.hMm/(rows-1);
   let grid=new Float32Array(rows*cols);
   if(scale){
@@ -52,130 +52,97 @@ function rectangularTerrain(surface){
   for(let r=1;r<rows;r++)rim.push(r*cols+cols-1);
   for(let c=cols-2;c>=0;c--)rim.push((rows-1)*cols+c);
   for(let r=rows-2;r>0;r--)rim.push(r*cols);
-  const centre=v.push([stepX*(cols-1)/2,stepY*(rows-1)/2,0])-1,first=v.length;
-  for(const a of rim)v.push([v[a][0],v[a][1],0]);
-  for(let i=0;i<rim.length;i++){
-    const j=(i+1)%rim.length,a=rim[i],b=rim[j];
-    t.push([a,first+i,first+j],[a,first+j,b],[first+j,first+i,centre]);
-  }
-  return {v,t,surface};
+  return closeTerrain(v,t,surface,stepX*(cols-1)/2,stepY*(rows-1)/2,rim.map((a,i)=>[a,rim[(i+1)%rim.length]]));
 }
 
 export function buildTerrainMesh(state, options={}){
   const surface=createTerrainSurface(state,options);
   if(rectangular(state.shape))return rectangularTerrain(surface);
-        const {getClipPolygon, polygonArea, clipPolygon} = createGeometry(state);
-        const res=surface.cols-1;
-        const tm = { v:[], t:[], surface };
-        const vertexCache = new Map();
-        const polygonAreaClosed = (poly) => {
-          let sum = 0;
-          for(let i=0; i<poly.length; i++) {
-            const a = poly[i];
-            const b = poly[(i + 1) % poly.length];
-            sum += a[0] * b[1] - b[0] * a[1];
-          }
-          return sum / 2;
-        };
-        const vertexKey = (v) => `${v[0].toFixed(3)},${v[1].toFixed(3)},${v[2].toFixed(3)}`;
-        const getVertexIndex = (v) => {
-          const key = vertexKey(v);
-          const existing = vertexCache.get(key);
-          if(existing !== undefined) return existing;
-          const idx = tm.v.push(v.map(n => Number(n.toFixed(3)))) - 1;
-          vertexCache.set(key, idx);
-          return idx;
-        };
-        const addTri = (a, b, c) => {
-          const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-          const ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-          const cx = ab[1] * ac[2] - ab[2] * ac[1];
-          const cy = ab[2] * ac[0] - ab[0] * ac[2];
-          const cz = ab[0] * ac[1] - ab[1] * ac[0];
-          const area2 = Math.hypot(cx, cy, cz);
-          if(area2 < 1e-6) return;
-          const ia = getVertexIndex(a);
-          const ib = getVertexIndex(b);
-          const ic = getVertexIndex(c);
-          if(ia === ib || ib === ic || ia === ic) return;
-          tm.t.push([ia, ib, ic]);
-        };
-        const addTopTri = (p0, p1, p2) => {
-          const v0 = [p0[0], p0[1], surface.heightAt(p0[0], p0[1])];
-          const v1 = [p1[0], p1[1], surface.heightAt(p1[0], p1[1])];
-          const v2 = [p2[0], p2[1], surface.heightAt(p2[0], p2[1])];
-          addTri(v0, v1, v2);
-        };
-        const addBottomTri = (p0, p1, p2) => {
-          addTri([p0[0], p0[1], 0], [p1[0], p1[1], 0], [p2[0], p2[1], 0]);
-        };
+  const {getClipPolygon,clipPolygon}=createGeometry(state);
+  const frame=getClipPolygon(),v=[],t=[];
+  const cx=state.wMm/2,cy=state.hMm/2;
+  const rim=[];
+  if(surface.rows===2){
+    for(const [x,y] of frame)rim.push(v.push([x,y,surface.heightAt(x,y)])-1);
+    const centre=v.push([cx,cy,surface.heightAt(cx,cy)])-1;
+    rim.forEach((a,i)=>t.push([centre,a,rim[(i+1)%rim.length]]));
+  }else{
+    const vertices=new Map(),edges=new Map();
+    const outerRadius=cx,innerRadius=cx*Math.cos(Math.PI/frame.length);
+    const snap=n=>Math.fround(Math.round(n*1e5)/1e5);
+    function vertex([x,y]){
+      x=snap(x);y=snap(y);
+      const key=x+','+y;
+      if(!vertices.has(key))vertices.set(key,v.push([x,y,surface.heightAt(x,y)])-1);
+      return vertices.get(key);
+    }
+    function appendTriangle(a,b,c){
+      if(a===b||a===c||b===c)return;
+      const [p,q,r]=[v[a],v[b],v[c]];
+      const area=(q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]);
+      if(!area)return;
+      if(area<0)[b,c]=[c,b];
+      t.push([a,b,c]);
+      for(const [from,to] of [[a,b],[b,c],[c,a]]){
+        const key=Math.min(from,to)+','+Math.max(from,to);
+        if(edges.has(key))edges.delete(key);else edges.set(key,[from,to]);
+      }
+    }
+    function appendPolygon(polygon){
+      if(polygon.length<3)return;
+      const ids=polygon.map(vertex);
+      for(let i=1;i+1<ids.length;i++)appendTriangle(ids[0],ids[i],ids[i+1]);
+    }
+    const {rows,cols,stepX,stepY}=surface;
+    for(let row=0;row+1<rows;row++)for(let col=0;col+1<cols;col++){
+      const x0=col*stepX,x1=(col+1)*stepX,y0=row*stepY,y1=(row+1)*stepY;
+      const nearX=Math.max(x0-cx,cx-x1,0),nearY=Math.max(y0-cy,cy-y1,0);
+      if(nearX**2+nearY**2>outerRadius**2+1e-9)continue;
+      const farX=Math.max(Math.abs(x0-cx),Math.abs(x1-cx)),farY=Math.max(Math.abs(y0-cy),Math.abs(y1-cy));
+      const left=[x0,y0],right=[x1,y0],lower=[x0,y1],corner=[x1,y1];
+      if(farX**2+farY**2<=innerRadius**2){
+        const a=vertex(left),b=vertex(right),c=vertex(lower),d=vertex(corner);
+        appendTriangle(a,b,c);appendTriangle(b,d,c);
+      }else{
+        appendPolygon(clipPolygon([left,right,lower],frame));
+        appendPolygon(clipPolygon([right,corner,lower],frame));
+      }
+    }
+    // Only the rim needs bottom vertices. Use the exact boundary edges of the
+    // top, so independent clipping or rounding cannot open a seam.
+    return closeTerrain(v,t,surface,cx,cy,edges.values());
+  }
+  return closeTerrain(v,t,surface,cx,cy,rim.map((a,i)=>[a,rim[(i+1)%rim.length]]));
+}
 
-        const clipPoly = getClipPolygon();
-        if(polygonArea(clipPoly) < 0) clipPoly.reverse();
-        const clipCcw = polygonAreaClosed(clipPoly) < 0 ? clipPoly.slice().reverse() : clipPoly.slice();
-        const triangulateTop = (poly) => {
-          if(!poly || poly.length < 3) return;
-          const ordered = polygonAreaClosed(poly) < 0 ? poly.slice().reverse() : poly;
-          for(let i=1; i<ordered.length-1; i++) {
-            addTopTri(ordered[0], ordered[i], ordered[i + 1]);
-          }
-        };
-        const triangulateBottom = (poly) => {
-          if(!poly || poly.length < 3) return;
-          const ordered = polygonAreaClosed(poly) < 0 ? poly.slice().reverse() : poly;
-          for(let i=1; i<ordered.length-1; i++) {
-            addBottomTri(ordered[0], ordered[i + 1], ordered[i]);
-          }
-        };
+function closeTerrain(v,t,surface,cx,cy,edges){
+  const topVertices=v.length,topFaces=t.length,rim=[...edges];
+  const centre=v.push([cx,cy,0])-1,bottom=new Map();
+  function bottomVertex(top){
+    if(!bottom.has(top))bottom.set(top,v.push([v[top][0],v[top][1],0])-1);
+    return bottom.get(top);
+  }
+  for(const [a,b] of rim){
+    const lowerA=bottomVertex(a),lowerB=bottomVertex(b);
+    t.push([a,lowerA,lowerB],[a,lowerB,b],[lowerB,lowerA,centre]);
+  }
+  return {v,t,surface,topVertices,topFaces,rim};
+}
 
-        for(let r=0; r<res; r++) {
-          const y0 = (r / res) * state.hMm;
-          const y1 = ((r + 1) / res) * state.hMm;
-          for(let c=0; c<res; c++) {
-            const x0 = (c / res) * state.wMm;
-            const x1 = ((c + 1) / res) * state.wMm;
-            const triA = [[x0, y0], [x1, y0], [x0, y1]];
-            const triB = [[x1, y0], [x1, y1], [x0, y1]];
-            triangulateTop(clipPolygon(triA, clipCcw));
-            triangulateTop(clipPolygon(triB, clipCcw));
-          }
-        }
+// Both faces use the same triangulation and every side uses its exact rim.
+// This keeps a color inlay shallow even where its footprint meets the frame.
+export function terrainBand(terrain,upper,lower){
+  const {topVertices:n,topFaces,rim}=terrain;
+  const top=terrain.v.slice(0,n),faces=terrain.t.slice(0,topFaces);
+  const v=top.map(([x,y,z])=>[x,y,upper(z)]).concat(top.map(([x,y,z])=>[x,y,lower(z)]));
+  const t=faces.concat(faces.map(([a,b,c])=>[c+n,b+n,a+n]));
+  for(const [a,b] of rim)t.push([a,a+n,b+n],[a,b+n,b]);
+  return {v,t};
+}
 
-        const edgeKey = (a, b) => (a < b ? `${a},${b}` : `${b},${a}`);
-        const edgeCount = new Map();
-        tm.t.forEach((tri) => {
-          const [a, b, c] = tri;
-          [ [a, b], [b, c], [c, a] ].forEach(([u, v]) => {
-            const key = edgeKey(u, v);
-            const edge = edgeCount.get(key) || { count: 0, a: u, b: v };
-            edge.count++; edgeCount.set(key, edge);
-          });
-        });
-        const boundaryEdges = [];
-        edgeCount.forEach(({count,a,b}) => { if(count === 1) boundaryEdges.push([a,b]); });
-
-        for(let r=0; r<res; r++) {
-          const y0 = (r / res) * state.hMm;
-          const y1 = ((r + 1) / res) * state.hMm;
-          for(let c=0; c<res; c++) {
-            const x0 = (c / res) * state.wMm;
-            const x1 = ((c + 1) / res) * state.wMm;
-            const triA = [[x0, y0], [x1, y0], [x0, y1]];
-            const triB = [[x1, y0], [x1, y1], [x0, y1]];
-            triangulateBottom(clipPolygon(triA, clipCcw));
-            triangulateBottom(clipPolygon(triB, clipCcw));
-          }
-        }
-
-        boundaryEdges.forEach(([a, b]) => {
-          const top0 = tm.v[a];
-          const top1 = tm.v[b];
-          const bottom0 = [top0[0], top0[1], 0];
-          const bottom1 = [top1[0], top1[1], 0];
-          addTri(top0, bottom0, bottom1);
-          addTri(top0, bottom1, top1);
-        });
-
-
-return tm;
+export function manifoldMesh(engine,mesh){
+  const positions=new Float32Array(mesh.v.length*3),triangles=new Uint32Array(mesh.t.length*3);
+  mesh.v.forEach((point,i)=>positions.set(point,i*3));
+  mesh.t.forEach((face,i)=>triangles.set(face,i*3));
+  return new engine.Manifold(new engine.Mesh({numProp:3,vertProperties:positions,triVerts:triangles}));
 }

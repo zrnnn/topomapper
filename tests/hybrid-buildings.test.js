@@ -56,8 +56,44 @@ test('City roofs match unambiguous footprints, convert feet, cache and preserve 
 
 test('An unavailable city height service preserves a completed building layer and warning',async()=>{
   const data={...emptyMapData(),buildings:[b('building',5,{height:{estimated:true,source:'tile'}})]};
-  const result=await loadMapLayers(state,{cityLoader:async()=>({data,source:'test tiles',tiles:1}),roofLoader:async()=>{throw Error('HTTP 429 rate limit exceeded');}});
+  const result=await loadMapLayers(state,{cityLoader:async()=>({data,source:'test tiles',tiles:1}),request:async()=>{throw Error('OSM unavailable');},roofLoader:async()=>{throw Error('HTTP 429 rate limit exceeded');}});
   assert.deepEqual(result.status.completed,['buildings']);assert.equal(result.data.buildings.length,1);assert.match(result.status.error,/429/);
+});
+
+test('A complete bounded local OpenStreetMap building response needs no footprint tiles',async()=>{
+  const result=await loadMapLayers(state,{
+    request:async(query,options)=>{
+      assert.match(query,/out geom 801;/);
+      assert.equal(options.maxBytes,1536*1024);
+      return {elements:[feature(5,{building:'yes',height:'27'})]};
+    },cityLoader:async()=>assert.fail('Local buildings should not need tile downloads')
+  });
+  assert.deepEqual(result.status.completed,['buildings']);
+  assert.equal(result.data.buildings[0].detailSource,'osm');
+  assert.equal(result.data.buildings[0].height.metres,27);
+});
+
+test('City tiles fill around mapped buildings and a failed tile request leaves usable partial coverage',async()=>{
+  const city={...state,outputMode:'2d',cityOverview:true,renderBbox:{sw:{lat:40.71,lng:-74.02},ne:{lat:40.77,lng:-73.95}}};
+  const raw=feature(6,{building:'stadium',height:'30'});
+  const project=mapProjection(city);
+  const tileCopy={id:'tile copy',polygons:[[raw.geometry.map(({lat,lon})=>project(lat,lon))]]};
+  const options={request:async query=>{
+    assert.match(query,/wikidata/);
+    assert.match(query,/out geom 301;/);
+    return {elements:[raw]};
+  }};
+  const partial=await loadMapLayers(city,{...options,cityLoader:async()=>{throw Error('HTTP 502');}});
+  assert.equal(partial.data.buildings.length,1);
+  assert.equal(partial.status.loaded,true);
+  assert.deepEqual(partial.status.completed,[]);
+  assert.match(partial.status.error,/Vector footprints unavailable.*502/);
+  const resumed=await loadMapLayers(city,{...options,previous:partial,cityLoader:async()=>({
+    data:{...emptyMapData(),buildings:[tileCopy,b('other tile',5)]},tiles:2,source:'Vector test tiles'
+  })});
+  assert.deepEqual(resumed.status.completed,['buildings']);
+  assert.deepEqual(resumed.data.buildings.map(b=>b.id),['way/6','other tile']);
+  assert.match(resumed.status.source,/OpenStreetMap.*Vector test tiles/);
 });
 
 test('Regional routing checks the entire frame and each global key stays on its selected host',()=>{
@@ -69,4 +105,16 @@ test('Regional routing checks the entire frame and each global key stays on its 
     assert.equal(url.hostname,new URL(template).hostname);assert.equal(url.search,'');assert.match(url.pathname,/demo%2F%3F%23/);
     assert.equal(personalEndpoint(name,''),null);
   }
+});
+
+test('A compact cluster aggregates at city scale while a tall building stays individual',async()=>{
+  const {aggregateBuildingBlocks}=await import('../src/lib/print-detail.js');
+  const small=[0,.45,.9].map((x,i)=>({id:String(i),polygons:[[rect(x,0,.35,.8)]],footprint:.28,height:{metres:9+i}}));
+  const high={id:'tall',polygons:[[rect(1.4,0,.4,.8)]],footprint:.32,height:{metres:60}};
+  const result=aggregateBuildingBlocks([...small,high],{blockSize:2,minDimension:.5});
+  assert.equal(result.length,2);
+  assert.equal(result[0],high);
+  assert.equal(result[1].members,3);
+  assert.equal(result[1].height.metres,10);
+  assert.equal(aggregateBuildingBlocks(small,{blockSize:0,minDimension:.2}),small);
 });

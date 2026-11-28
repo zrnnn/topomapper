@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGeometry, simplifyPolyline } from '../src/lib/geometry.js';
 import { buildTerrainMesh } from '../src/lib/mesh.js';
+import { createHillshade } from '../src/lib/hillshade.js';
 import { escapeXml } from '../src/lib/xml.js';
 import { decodeTerrarium, normalizeTerrain, latitudeY, yLatitude, validateBounds, loadTiles, loadLookup, loadTerrain } from '../src/lib/terrain.js';
 
@@ -29,6 +30,17 @@ test('Terrain validation rejects incomplete, null and nonfinite responses',()=>{
   for(const heights of [[1,2,3],[1,2,3,null],[1,2,3,NaN],[1,2,3,Infinity],[1,2,3,-32768]]) assert.throws(()=>normalizeTerrain(heights,2,2,'bad'));
   assert.equal(normalizeTerrain([5,5,5,5],2,2,'flat').delta,0);
 });
+test('Hillshade uses physical slopes and lights a plane consistently to the frame',()=>{
+  const slope = (span, rise) => createHillshade({cols:3, rows:3,
+    h:[0,rise,2*rise,0,rise,2*rise,0,rise,2*rise]},
+    {sw:{lat:0,lng:0}, ne:{lat:.01,lng:span}});
+  const local=slope(.01,300),wide=slope(.02,600),flat=slope(.01,0),opposite=slope(.01,-300);
+  for(const x of [0,.27,.5,1])for(const y of [0,.44,1]){
+    assert.ok(Math.abs(local(x,y)-local(.5,.5))<1e-7);
+    assert.ok(Math.abs(local(x,y)-wide(x,y))<1e-7);
+    assert.ok(local(x,y)>flat(x,y) && flat(x,y)>opposite(x,y));
+  }
+});
 test('Tile sampling decodes constant terrain across tile boundaries with bounded concurrency',async()=>{
   let active=0,maxActive=0;
   const pixels=new Uint8ClampedArray(256*256*4);
@@ -47,7 +59,7 @@ test('Fallback runs only after primary failure, and reports total failure',async
   const fallback=async()=>{calls++;return terrain;};
   assert.equal(await loadTerrain(bounds,{primary:async()=>terrain,fallback}),terrain); assert.equal(calls,0);
   assert.equal(await loadTerrain(bounds,{primary:async()=>{throw Error('offline');},fallback}),terrain); assert.equal(calls,1);
-  await assert.rejects(loadTerrain(bounds,{primary:async()=>{throw Error();},fallback:async()=>{throw Error();}}),/previous preview is preserved/);
+  await assert.rejects(loadTerrain(bounds,{primary:async()=>{throw Error();},fallback:async()=>{throw Error();}}),/No elevation source returned usable terrain.*Mapzen terrain.*Open-Elevation/);
 });
 test('Lookup fallback batches requests and validates returned coordinates',async()=>{
   const sizes=[];
@@ -141,4 +153,34 @@ test('A corrupted elevation patch triggers fallback while gradual high relief su
   const result=await loadTerrain(neighborhood,{primary:async()=>corrupt,secondary:async()=>gradual,progress:text=>reports.push(text)});
   assert.equal(result,gradual);
   assert.match(reports.join(' '),/Abrupt elevation jumps.*Looking for another/);
+});
+
+test('A decoded tile with missing elevation pixels stays out of the cache so retry can recover',async()=>{
+  const fetch=globalThis.fetch;
+  const bitmap=Object.getOwnPropertyDescriptor(globalThis,'createImageBitmap');
+  const canvas=Object.getOwnPropertyDescriptor(globalThis,'OffscreenCanvas');
+  let calls=0;
+  try{
+    globalThis.fetch=async()=>new Response(Uint8Array.of(++calls===1?0:255));
+    globalThis.createImageBitmap=async blob=>({width:256,height:256,alpha:new Uint8Array(await blob.arrayBuffer())[0],close(){}});
+    globalThis.OffscreenCanvas=class{
+      getContext(){
+        let image;
+        return {drawImage:bitmap=>{image=bitmap;},getImageData:()=>{
+          const data=new Uint8ClampedArray(256*256*4);
+          for(let i=0;i<data.length;i+=4)data.set([128,10,0,image.alpha],i);
+          return {data};
+        }};
+      }
+    };
+    const options={maxZoom:0,rows:3,cols:3,tileUrl:()=>'https://incomplete-terrain-cache.test/earth.png'};
+    await assert.rejects(loadTiles(bounds,options),/Terrain coverage is incomplete/);
+    assert.equal((await loadTiles(bounds,options)).min,10);
+    assert.equal((await loadTiles(bounds,options)).min,10);
+    assert.equal(calls,2);
+  }finally{
+    globalThis.fetch=fetch;
+    if(bitmap)Object.defineProperty(globalThis,'createImageBitmap',bitmap);else delete globalThis.createImageBitmap;
+    if(canvas)Object.defineProperty(globalThis,'OffscreenCanvas',canvas);else delete globalThis.OffscreenCanvas;
+  }
 });

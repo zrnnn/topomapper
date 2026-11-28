@@ -1,8 +1,10 @@
 export function createCanvasPreview(container,{onStart=()=>{},onReady=()=>{},onError=()=>{}}={}){
-  let revision=0,markup='',lastKey='',disposed=false,timer;
+  let revision=0,markup='',lastKey='',disposed=false,timer,stopDraw;
+  function cancel(){revision++;clearTimeout(timer);stopDraw?.();stopDraw=null;}
   const canvas=document.createElement('canvas');
   canvas.setAttribute('role','img');canvas.setAttribute('aria-label','Map preview. Drag to move; use the wheel or zoom buttons to zoom.');
   async function draw(){
+    stopDraw?.();stopDraw=null;
     const generation=++revision;
     if(disposed||!markup||!container.clientWidth||!container.clientHeight)return;
     const width=Math.max(1,Math.round(container.clientWidth*2)),height=Math.max(1,Math.round(container.clientHeight*2));
@@ -13,6 +15,7 @@ export function createCanvasPreview(container,{onStart=()=>{},onReady=()=>{},onE
     let decodeTimer;
     try{
       await new Promise((resolve,reject)=>{
+        stopDraw=()=>reject(new DOMException('Cancelled','AbortError'));
         decodeTimer=setTimeout(()=>reject(new Error('The 2D preview timed out. Choose Update preview, or disable shaded relief and try again.')),30000);
         image.onload=resolve;
         image.onerror=()=>reject(new Error('The map preview could not be rendered. Disable shaded relief or use a smaller frame.'));
@@ -24,8 +27,8 @@ export function createCanvasPreview(container,{onStart=()=>{},onReady=()=>{},onE
       if(canvas.parentNode!==container)container.replaceChildren(canvas);
       lastKey=key;onReady();
     }catch(error){if(!disposed&&generation===revision)onError(error);}
-    finally{clearTimeout(decodeTimer);image.onload=null;image.onerror=null;URL.revokeObjectURL(url);}
+    finally{if(generation===revision)stopDraw=null;clearTimeout(decodeTimer);image.onload=null;image.onerror=null;URL.revokeObjectURL(url);}
   }
   const observer=new ResizeObserver(()=>{clearTimeout(timer);timer=setTimeout(draw,100);});observer.observe(container);
-  return {set(svg){markup=svg;void draw();},dispose(){disposed=true;revision++;clearTimeout(timer);observer.disconnect();}};
+  return {set(svg){markup=svg;void draw();},cancel,dispose(){disposed=true;cancel();observer.disconnect();}};
 }

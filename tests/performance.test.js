@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import init from 'manifold-3d';
 import {readBounded,mapFailure} from '../src/lib/data-budget.js';
 import {vectorTilePlan} from '../src/lib/city-tiles.js';
 import {loadMapLayers} from '../src/lib/map-pipeline.js';
@@ -50,7 +51,8 @@ test('An oversized later layer never escapes into the published map',async()=>{
 });
 test('Quick 3D previews retain dimensions and relief but cannot be exported as printable solids',async()=>{
   const settings={...defaultModel(),buildings:false,roads:false,water:false};
-  const result=buildQuickModel({...state,osmData:emptyMapData()},settings);
+  const engine=await init();engine.setup();
+  const result=buildQuickModel(engine,{...state,osmData:emptyMapData()},settings);
   assert.equal(result.previewOnly,true);assert.equal(result.width,settings.width);
   assert.ok(result.mesh.t.length>0);assert.ok(result.reliefHeight>0);
   await assert.rejects(exportModel(result,'stl'),/Prepare the printable model/);
@@ -289,7 +291,8 @@ test('Long roads and rivers are clipped to the frame before simplification and b
   const rivers=parseMapStage([river],state,'rivers').waterLines;
   assert.equal(roads.length,1);assert.equal(rivers.length,1);
   assert.equal(roads[0].roadClass,'primary');
-  for(const line of [roads[0].points,rivers[0]]){
+  assert.equal(rivers[0].waterway,'river');
+  for(const line of [roads[0].points,rivers[0].points]){
     assert.ok(line.length<20);assert.ok(Math.abs(line[0][0])<1e-8);
     assert.ok(Math.abs(line.at(-1)[0]-state.wMm)<1e-8);
   }

@@ -5,7 +5,7 @@ import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 export function createModelPreview(container,onZoom=()=>{}) {
   const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
   renderer.setPixelRatio(Math.min(devicePixelRatio,2));
-  renderer.setClearColor(0x202620,1);
+  renderer.setClearAlpha(0);
   container.replaceChildren(renderer.domElement);
   renderer.domElement.setAttribute('aria-label','3D model. Drag to orbit, scroll to zoom.');
   const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(38,1,.1,10000);
@@ -59,7 +59,7 @@ export function createModelPreview(container,onZoom=()=>{}) {
   return {
     set(next) {
       if(object){scene.remove(object);object.geometry.dispose();object.material.dispose();}
-      const {positions,colors}=next.display??previewBuffers(next.mesh);
+      const {positions,colors}=next.display??previewBuffers(next.mesh,next.parts);
       const geometry=new THREE.BufferGeometry();
       geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
       geometry.setAttribute('color',new THREE.BufferAttribute(colors,3));

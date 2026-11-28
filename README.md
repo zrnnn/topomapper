@@ -2,7 +2,14 @@
 
 Create printable 2D maps and 3D landscape models from places around the world, directly in your browser.
 
-[Open Topomapper](https://zrnnn.github.io/topomapper/) · [Release 0.4.2](https://github.com/zrnnn/topomapper/releases/tag/v0.4.2)
+[Open Topomapper](https://zrnnn.github.io/topomapper/) · [Release 0.5.0](https://github.com/zrnnn/topomapper/releases/tag/v0.5.0)
+
+## What changed in 0.5.0?
+
+- Follow five numbered steps from choosing an area through export. Each step has its own icon and color. A centered progress dialog shows the current stage and lets you cancel or keep completed layers.
+- Automatic detail balances map coverage with the selected physical print size. It keeps more local detail for small frames and uses generalized tile data and selective OpenStreetMap requests for city-scale maps. 3D roads use class-based widths with a default printable minimum of 0.4 mm. The 2D presets keep vector detail for engraving, plotting and paper prints.
+- Shaded 2D previews and downloads use the same relief lighting. Coastal water and inland water retain islands and other holes. 3D layer footprints are resolved before extrusion and their inlays follow the terrain surface.
+- 3MF downloads carry the palette selected in **Layer adjustments** and a filament assignment for each part. Open the file as a project in OrcaSlicer or match the map colors to your filaments in Bambu Studio.
 
 ## What changed in 0.4.2?
 
@@ -24,7 +31,11 @@ Create printable 2D maps and 3D landscape models from places around the world, d
 
 For whole cities, choose **Automatic**. Topomapper builds streets locally from road lines and buildings from footprints. Within the print-size and point limits it gives priority to tagged landmarks, buildings with mapped heights, and tall features in generalized tiles. Ordinary footprints use a tile height, a floor-count estimate, or your **Fallback height** setting. Source detail varies by city.
 
-For a landmark or city block up to **1 km²**, choose **Frame & Dimensions → Map detail source → Detailed OpenStreetMap**, then **3D printing → Buildings**. Where contributors mapped ground-level building sections with individual heights, wings and towers can print at different heights. Roofs are reconstructed as flat tops. In Automatic mode, New York City selections up to **0.5 km²** can also use official city roof heights for closely matching footprints. Other buildings retain their existing height. [NYC building footprints](https://data.cityofnewyork.us/d/5zhs-2jue)
+For local areas up to **2 km²** at neighborhood scale, Automatic first requests detailed OpenStreetMap buildings. That request keeps at most **800 mapped features** and is capped at **1.5 MiB** and **6.5 seconds**. Larger selections up to **250 km²** request up to **300** landmarks and tall buildings, then use OpenStreetMap-derived vector tiles for the rest of the frame. When the local request reaches its limits, tiles fill the remaining coverage. Overlapping tile copies give way to the detailed footprints. Very large areas use tiled coverage within the existing point and download budgets.
+
+For a landmark or city block up to **1 km²**, choose **3D print → Buildings**. Where contributors mapped ground-level building sections with individual heights, wings and towers can print at different heights. Roofs are reconstructed as flat tops. To use Overpass directly for every layer, choose **Area → Data provider options → Detailed OpenStreetMap**. In Automatic mode, New York City selections up to **0.5 km²** can also use official city roof heights for closely matching footprints. [NYC building footprints](https://data.cityofnewyork.us/d/5zhs-2jue)
+
+With **Buildings** enabled in **3D print**, Topomapper also checks for explicit OpenStreetMap `3dmr` links. It places available models at their mapped locations and uses tagged dimensions and direction when present. The loader can include up to four models and converts open surfaces into closed printable geometry where possible. If a model fails to load, crosses the frame, or is too small to print, the available footprint is kept. Linked models use the Buildings filament, and exports credit the 3D Model Repository. [OpenStreetMap `3dmr` tag](https://wiki.openstreetmap.org/wiki/Key:3dmr) · [3D Model Repository API](https://3dmr.eu/docs)
 
 Public regional mirrors now serve eligible European and North American frames. Under **Frame & Dimensions → Optional Overpass provider**, you can also choose a worldwide service and enter your own key. The key is used for the selected service in the current page. Changing the provider or closing the page clears that key.
 
@@ -32,11 +43,11 @@ Public regional mirrors now serve eligible European and North American frames. U
 
 To make a city model, select your frame, choose **3D printing** and turn on **Buildings**. Use **Automatic** as the map detail source. City maps use simplified mapped footprints at print scale, with a current default minimum of 0.25 mm² and a limit of 2,500 footprints. Courtyards stay with their buildings. Heights from generalized tiles are approximate.
 
-If a city needs more than 64 building tiles, Topomapper starts near the center and loads 32 at a time. Batches now continue automatically. If a budget or service interruption pauses loading, choose **Load more building tiles** to resume or **Export** to use the available coverage. The source summary shows how much of the frame has been covered. Frames exceeding 512 building tiles use the existing scale-filtered Overpass query and depend on provider availability.
+Topomapper loads building tiles in batches of up to 32. If a budget or service interruption pauses loading, choose **Retry missing building tiles** to resume or **Export** to use the available coverage. The source summary shows how much of the frame has been covered. Frames beyond the 256-tile footprint plan fall back to mapped urban blocks.
 
 ## What changed in 0.3.3?
 
-If a map provider times out, **Export** lists the affected layers. You can download the terrain and available features immediately. For example, a missing water layer still lets you print the roads and buildings that loaded. If requests are still running, choose **Use loaded layers & open Export** in the preview. This stops the remaining requests for that selection.
+If a map provider times out, **Export** lists the affected layers. You can download the terrain and available features immediately. For example, a missing water layer still lets you print the roads and buildings that loaded. While map layers are loading, choose **Use loaded layers & open Export** in the centered progress dialog. This stops the remaining requests for that selection.
 
 Choose **Retry map layers** when you want to fill the gaps. Topomapper keeps the completed layers in memory and requests the missing ones. A layer that loaded successfully with zero features counts as complete.
 
@@ -62,9 +73,9 @@ See the [current release checks](docs/RELEASE-REVIEW.md) and the [0.3.0 compatib
 
 ## Workspace navigation and live progress
 
-The centered workflow bar lets you return to **Select area**, switch between **2D preview** and **3D preview** using the loaded area, or open **Export**. Unavailable steps are visibly disabled; hover over one to see why. Returning to area selection preserves the existing preview until you generate another area.
+Follow **Area → Format → Layers → Preview → Export**. The step rail is on the left on desktop and at the bottom on phones. The controls sit beside or below the map. The current step is highlighted and steps that need more information are disabled. Returning to Area preserves the last successful preview until a new area is loaded.
 
-One central toolbar combines workflow steps, zoom controls and live progress. Its **Layers** button returns to the inline data-selection panel; **Tools** groups 2D undo, redo and automatic-preview controls. The status section shows the current task and elapsed time, with a detail line for provider connections, real downloaded bytes, cached data, mirror attempts, geometry generation and file preparation. For terrain and city tiles, the percentage shows the completed share of the current batch. After several tiles finish, the toolbar estimates the time left in that batch from observed throughput. Provider waits and solid-modeling operations with unknown duration show elapsed time. Downloads show an unknown total when the provider does not supply a reliable decoded byte count.
+The map and preview controls float over the canvas. **Layers** reopens data selection, and the sliders icon groups 2D preview tools. During loading and export, a centered dialog shows provider, transfer and progress details while the map and other controls pause. Use **Cancel** to stop, or **Use loaded layers & open Export** when terrain and partial map data are available. The dialog shows elapsed time until it has enough completed work to estimate a batch.
 
 ## What can I make?
 
@@ -74,35 +85,41 @@ One central toolbar combines workflow steps, zoom controls and live progress. It
 
 No account or API key is required. Internet access is needed to search for places and download elevation and map data. Rendering and file generation run in your browser.
 
-## Step 1: Choose an area
+## 1. Choose an area
 
-Type a place in **Location Search**, then press **Enter** or **Search**. Select a result and move or zoom the map until the frame covers your desired area.
+Search for a location, choose a result, then move or zoom the map. Search results with an extent are fitted into the viewfinder. Try **Berlin** or **Manhattan** for cities, **Matterhorn** or **K2** for terrain, and **Giza** or the **Colosseum** for landmarks.
 
-Open **Frame & Dimensions** to adjust the output width, height and shape. Dimensions describe the final output in millimetres. Map zoom controls how much real-world geography fits into that output.
+Open **Shape and size** to choose a frame with the shape buttons and enter its physical dimensions. The size is limited to 300 × 300 mm. Zoom changes how much geography is printed in that space.
 
-Choose **Continue · choose layers**, then **2D map** or **3D print** in the sidebar. Use simple on/off switches for terrain, water, green areas, rivers, roads, smaller streets, buildings and 2D place names. Press **Load selected layers** when ready. Nothing is downloaded by the mode buttons themselves. Start with a small neighbourhood when you want detailed buildings.
+## 2. Choose a format
 
-Whole-city source detail is automatic above 25 km²; there is no separate mode to configure. Buildings and smaller streets have conservative defaults on large selections, but remain available as normal switches. The warning becomes stronger when requested buildings exceed 25 km² in 3D or 80 km² in 2D, or smaller streets exceed 40 km². Heavy selections can take minutes, time out or exhaust browser memory. These warnings do not silently change your choices; hard download and geometry budgets still protect the browser.
+Choose **2D map** for SVG, DXF and PNG, or **3D print** for multicolor 3MF, STL and OBJ.
 
-Elevation is requested for each print axis independently, targeting a 0.5 mm sample spacing or 1 mm for city areas above 25 km². The actual grid is limited by source pixels and tile budgets. The emergency elevation lookup uses a 64 × 64 grid. The source line shows the grid received. **Print detail** targets 0.5 mm terrain mesh spacing on rectangular prints. Circle and hexagon models use up to 240 subdivisions. A finer mesh cannot recover heights missing from the source.
+## 3. Choose layers and load the map
 
-Turning terrain off skips elevation requests and creates a flat base. Unselected overlays do not generate Overpass queries or processing stages. Shared city tiles contain several layers in one file, so choosing fewer layers reduces decoding work but not necessarily tile download bytes. Presets cannot re-enable layers that were not requested; use **Layers** to request them.
+Use the switches for terrain, water, green areas, rivers, roads, smaller streets, buildings and 2D place names. Buildings are available for citywide selections. Choose **Load map & preview** when ready. Turning terrain off creates a flat base. If all elevation services fail and other layers were requested, the app can continue on a flat base with an elevation warning.
 
-Requested terrain appears as soon as it is ready. Automatic mode loads selected layers together from prepared OpenFreeMap vector tiles when the area fits within 16 tiles at source zoom 14. If OpenFreeMap is unavailable, Automatic mode tries the independent [VersaTiles global tile service](https://docs.versatiles.org/basics/tilesets.html) under the same time and download budgets. Both sources include building footprints with estimated heights at full detail. If the selection exceeds the full-detail tile limit, Automatic mode can still load water, green areas, rivers and place names at a lower zoom. Under **Frame & Dimensions → Map detail source**, choose **Detailed OpenStreetMap · Overpass** to use original mapped geometry and height tags. A custom endpoint also selects the Overpass path. When using Overpass, an uncached area up to 1 km² with at least three detail stages can use one combined query. Larger requests can fetch two independent detail layers at once from different mirrors. The preview shows water and green areas first, followed by rivers, roads and buildings. Each endpoint handles one query at a time. If a later stage fails, earlier successful layers remain available and the provider message appears in the source summary. City overview uses prepared OpenFreeMap vector tiles for water, green areas, rivers, roads and place names, with detail selected from the map extent and output size. Overview layers use up to 16 tiles, with up to three concurrent requests. Buildings can use a separate city tile batch. Overpass also supplies fallback detail and requested buildings for city selections beyond the native tile budget. City tiles are generalized; they do not recover features omitted at the selected source zoom. City maps start with a Draft mesh when overlays are selected. Terrain-only prints start with Print detail. After projection, overview geometry is simplified to a hard 60,000-point display budget (120,000 in detailed mode), based on physical output dimensions rather than browser zoom.
+### How city loading adapts
 
-Outside a successful small combined query, Overpass loads water areas, green areas and place names separately. If a water query fails, the other layers can finish and their successful responses can be reused on retry. Only size-related failures trigger subdivision, with a maximum of 16 fallback sections and one subdivision level. Quotas, timeouts and outages do not multiply into smaller requests. Decoded responses are bounded before parsing: 8 MB per Overpass response, 4 MB per vector tile, and 24 MB downloaded per map-layer operation. Overpass's separate `maxsize` setting limits server working memory; it is not a download-size limit.
+- Small selections use individual footprints from zoom 14 tiles when the frame fits in 16 tiles. Buildings, roads and other requested features share those tile downloads.
+- Cities use up to 24 coarser overview tiles for water, green areas and the road network. Building footprints use the highest suitable source level within a **256-tile** plan, normally zoom 13 for a wide city. The app reads batches of 32 with up to three requests in flight. Exact geographic tile size varies with latitude.
+- Successful tiles are retained when a request fails. The independent VersaTiles mirror can provide the same tile, or four smaller child tiles if its buildings start at a higher zoom. **Retry missing building tiles** resumes the missing coverage.
+- Prints retain larger buildings and landmarks and can combine compact clusters of small footprints into blocks. Very wide areas use mapped urban land-use areas when individual building tiles exceed the request ceiling. On wide 3D maps, local streets narrower than 0.4 mm at the final scale are skipped. Main streets stay visible with widths that reflect their road class. City buildings shorter than one 0.2 mm print layer are raised to that height.
+- The area and point budgets, tile download limits and overall operation deadlines protect the browser. If some coverage remains missing, export the available layers or retry. Expand **Loading details** to see what loaded.
 
-For long, narrow selections, the elevation loader reduces source zoom as needed to cover the frame with at most 64 terrain tiles per provider. This can soften fine relief along the narrow axis.
+[OpenMapTiles vector tile schema](https://openmaptiles.org/docs/schema/) · [VersaTiles tilesets](https://docs.versatiles.org/basics/tilesets.html)
 
-Successful geographic responses and terrain tiles enter the memory cache immediately. The browser writes its persistent copy in the background while the preview continues loading. **Retry map layers** reuses successful requests and downloads missing data. When browser storage is available, cache entries survive reloads for up to 24 hours, bounded to 64 MB and 128 entries; an additional memory cache is capped at 32 MB. Private mode or denied storage falls back to memory caching. Browser site-data controls can clear the persistent cache.
+For a landmark or a small city block with individually mapped building parts, try **Area → Data provider options → Detailed OpenStreetMap · Overpass**. Large detailed requests are tiled before download, with smaller child requests for individual sections that exceed service limits. A custom HTTPS endpoint or personal API key can be selected here.
 
-Area generation uses a shared **five-minute** deadline, including terrain, selected map details and the initial preview. Terrain has up to 100 seconds; map stages have up to 100 seconds each, within the remaining overall budget. Overpass processing allows 30 seconds, with a 45-second request limit to leave transfer time. This is a cancellation budget, not a promise of complete coverage or predictable loading speed. Printable-model preparation is a separate explicit operation with its own **three-minute** limit. Expand **Loading details** for stage timings, downloaded bytes, point counts and the source used.
+Elevation targets 0.5 mm sample spacing on neighborhood prints and 1 mm on cities. The source resolution and tile budget can lower the actual sample density. The 3D mesh quality control changes the modeled surface resolution.
+
+Successful geography responses are cached for up to 24 hours when browser storage is available. The in-memory cache is capped at 32 MiB and the persistent cache prunes to 64 MiB and 384 entries in batches. Retry reuses cached data wherever available. The overall loading deadline is five minutes, with a separate three-minute limit for printable-model preparation.
 
 ![Illustrated area selection workflow](docs/images/01-area.svg)
 
 *The three illustrations in this guide explain the workflow; they are not screenshots or real geographic data.*
 
-## Step 2: Design a 2D map
+## 4. Preview and refine a 2D map
 
 Choose a preset in **2D preview**:
 
@@ -135,19 +152,21 @@ Choose **Continue to Export** or the **Export** tab.
 
 | Format | Purpose | Output |
 | --- | --- | --- |
-| PNG | Paper, posters and image editing | Raster image; higher resolution uses more memory |
-| SVG | Vector editing and scalable artwork | Editable named layers, text and optional embedded raster shading |
+| PNG | Paper, posters and image editing | Raster image with physical size metadata. Defaults to about 300 DPI. The long edge can reach 5,000 px. |
+| SVG | Engraving, pen plotting and scalable artwork | Editable named layers, paths, stroke widths, text and optional embedded raster shading |
 | DXF | CAD and laser preparation | AutoCAD 2007 DXF with colored layers, closed outlines, millimetres and UTF-8 labels |
 
 In FreeCAD, enable text import if you want place names. In laser software, assign cut or engrave operations to the imported layers and check the frame size. When printing paper maps, use the intended scale rather than automatic page fitting.
 
-## Step 3: Create a 3D print
+## 4. Preview and refine a 3D print
 
 Choose **Landscape model** for terrain with map layers, **City block** for a flat base, **City overview** for a lighter whole-city model, or **Terrain study** for terrain alone.
 
-Set print width and mesh quality, then select terrain, buildings, streets, water areas, rivers and green areas. Advanced controls include base thickness, terrain vertical scale, building-height scale, fallback height, minimum building footprint, and raised-layer dimensions. Terrain vertical scale ranges from 10% to 500%: **100% preserves the real terrain proportion at the chosen print width**, lower values flatten the landscape, and higher values exaggerate relief.
+Set print width and mesh quality, then select terrain, buildings, streets, water areas, rivers and green areas. Open **Layer adjustments** and choose a layer to edit its percentages. Terrain and buildings have height controls. Streets and rivers have separate width and height controls, and water and green areas have surface-height controls. **100% terrain relief preserves the real terrain proportion at the chosen print width.** Base thickness, estimated building height and minimum building footprint are in **Advanced model settings**.
 
 A **quick preview** appears automatically and updates after you change settings. It uses separate surfaces and a lighter terrain mesh, avoiding expensive solid fusion while editing. Drag to orbit, scroll or use **− / +** to zoom, and choose **Reset view** to restore the camera.
+
+## 5. Export your model
 
 For a multicolor print, open **Export**, choose **3MF** and click **Prepare & download 3MF**. Leave Export open while the model builds. When preparation succeeds, your browser receives the file. If the download prompt does not appear, click **Download 3MF again** to save the finished file directly. To inspect the printable mesh first, use **Prepare printable model** in **3D preview**. Then open **Export** and click **Download 3MF**. You can download another format from the same prepared model. Changing model settings requires fresh preparation.
 
@@ -155,24 +174,30 @@ For a multicolor print, open **Export**, choose **3MF** and click **Prepare & do
 
 | Format | Contents |
 | --- | --- |
-| 3MF | Aligned multipart model in millimetres, with a display color for each map part |
+| 3MF | Aligned multipart model in millimetres, with the chosen color and a filament assignment for each map part |
 | STL | Geometry only; choose millimetres when importing |
 | OBJ | Geometry only; confirm scale in the receiving application |
 
-In Bambu Studio, import the 3MF and expand **Topomapper** in the **Objects** list. Use the color import dialog to match the map palette to the loaded filaments. You can also assign each named part a filament, then slice and inspect the preview by filament. Colored features extend up to **1 mm vertically into the local terrain surface**. The depth follows hills and valleys. At least 0.2 mm of ground material covers the underside. Several parts can share a spool. The 3MF carries no printer profile. STL and OBJ use one fused surface. Water and green areas are raised surfaces, not automatically carved channels. Buildings use mapped height, then floor count × 3 metres, then your fallback height. Flat roofs use the lowest point where the footprint meets the modeled terrain. Building rise follows the model scale without an added minimum, so small buildings may appear only in the surface color. Terrain vertical scale and building exaggeration have separate controls; the model status reports the resulting elevation range in millimetres.
+In the 3D preview, open **Layer adjustments**, choose a layer, and set **Layer color**. The preview and 3MF use the same palette. Use **Terrain / base** to set the ground color on relief and flat models. Parts with the same color share a filament slot.
+
+Open the 3MF as a project in OrcaSlicer to load its embedded filament colors. The export includes the palette and part assignments without setting a printer model or process profile.
+
+In Bambu Studio, import the 3MF and expand **Topomapper** in the **Objects** list. Use the color import dialog to match the map palette to the loaded filaments. You can also assign each named part a filament, then slice and inspect the preview by filament. Colored features extend up to **1 mm vertically into the local terrain surface**. The depth follows hills and valleys. At least 0.2 mm of ground material covers the underside. Several parts can share a spool. The 3MF carries no printer profile. STL and OBJ use one fused surface. Water and green areas are raised surfaces, not automatically carved channels. Buildings use mapped height, then floor count × 3 metres, then your fallback height. Flat roofs use the lowest point where the footprint meets the modeled terrain. Building rise follows the model scale. At city scale, a rise below 0.2 mm is raised to one print layer. Terrain vertical scale and building exaggeration have separate controls; the model status reports the resulting elevation range in millimetres.
 
 Inspect scale, minimum features, supports and colors in your slicer. These are simplified cartographic models, not survey data or detailed architectural replicas.
 
-The layer loader uses 0.2 mm on the selected print as its working detail floor for polygon dimensions and short line fragments. Long streams and roads survive even when they follow a single axis. The normal building area threshold is 0.25 mm², or 0.04 mm² in small neighbourhoods. 3D printing checks feature dimensions again at the final model scale. Raised streets have a minimum width of 0.2 mm. In 2D the chosen pen or laser stroke width remains editable.
+The 3D preview and export resolve water, green areas, rivers and streets into separate footprints before meshing. The highest selected surface takes priority where they meet. Water areas keep their holes and islands. The printable preview displays the outside of the fused model, and the 3MF preserves its individual inlay parts.
+
+The layer loader uses 0.2 mm on the selected frame as its working detail floor for polygon dimensions and short line fragments. Long streams and roads survive even when they follow a single axis. The normal building area threshold is 0.25 mm², or 0.04 mm² in small neighbourhoods. For 3D, road and river widths use mapped widths when available and class estimates otherwise. Their printed lines are at least 0.4 mm wide, and 3D checks footprint dimensions at the final print size. On city maps, increasing **Streets → Width** or the print width can include more of the loaded local streets. The 2D editor has its own pen and laser stroke widths.
 
 ## Loading and troubleshooting
 
-Loading panels show elevation, map layers and preview stages. Model generation and export show their current operation. Warnings, recovery prompts and technical error details stay inside the interface rather than opening browser popups. The toolbar labels the current operation. Tile batch estimates can change as download speeds and tile sizes vary.
+Loading panels show elevation, map layers and preview stages. Model generation and export show their current operation. Warnings, recovery prompts and technical error details stay inside the interface rather than opening browser popups. The floating status card labels the current operation. Tile batch estimates can change as download speeds and tile sizes vary.
 
 - **Request failed or timed out:** retry, check your connection or select a smaller area.
 - **Elevation unavailable:** the app tries alternate elevation sources. To work without elevation, turn off **Terrain relief** when choosing layers and load the area again for a flat base.
 - **Map layers missing:** terrain and any successful earlier stages remain available. Use **Retry map layers** inside the preview to reload the same area. The app tries alternate services and smaller sections automatically, within the remaining shared area-generation deadline. Open **Export** to download the available layers or terrain alone. The warning lists selected layers with incomplete coverage.
-- **Provider quota or rate limit:** the app shows the returned HTTP status or a summary of the Overpass error, temporarily cools down that provider, and tries another. Wait and retry, reduce detail, or enter an HTTPS Overpass-compatible endpoint under **Frame & Dimensions**.
+- **Provider quota or rate limit:** the app shows the returned HTTP status or a summary of the Overpass error, temporarily cools down that provider, and tries another. Wait and retry, reduce detail, or enter an HTTPS Overpass-compatible endpoint under **Area → Data provider options**.
 - **Selection too detailed:** increase the minimum building footprint, lower mesh quality, disable dense layers or choose a smaller area.
 - **Model/export failure:** follow the displayed action and inspect technical details. The previous successful result is preserved.
 
@@ -190,13 +215,13 @@ Other limits include 40–240 standard mesh subdivisions or up to 600 in rectang
 
 Search terms are sent to public Nominatim. Detailed map bounds are sent to Overpass; tile coordinates are sent to OpenFreeMap or its fallback, VersaTiles. Elevation tile requests go to Mapzen, then Mapterhorn if needed; the final fallback sends sample coordinates to Open-Elevation. These services receive normal request information, including your IP address.
 
-The browser may retain bounded caches of the selected geography for repeat visits. The app also loads basemap tiles from OpenTopoMap and fonts from Google Fonts. These providers receive normal browser requests. The app has no account system or application backend. Public services have no availability guarantee.
+The browser may retain bounded caches of the selected geography for repeat visits. The app also loads basemap tiles from OpenFreeMap or OpenTopoMap and fonts from Google Fonts. These providers receive normal browser requests. The app has no account system or application backend. Public services have no availability guarantee.
 
-Map fallback uses the three currently documented public, no-key operators with global OpenStreetMap coverage: Private.coffee (formerly Kumi), FOSSGIS Overpass, and VK Maps. Within supported parts of Europe and North America, the regional Dresel endpoint can handle the first query. Other frames start at Private.coffee. Successful request timings rank the non-Russian public providers, with VK Maps (`maps.mail.ru`) always last. Rankings use a rolling average within the active map worker, without extra quota-consuming probes; they are not a worldwide speed guarantee. A custom endpoint always takes priority. Provider names appear during loading. When another mirror is available, a detail request that receives no headers for 12 seconds can move on. A response already transferring has the normal 45-second request deadline. If a tile transfer stalls for 12 seconds, Automatic mode tries the next tile service before falling back to detailed Overpass queries. Rate-limited providers are temporarily skipped; the app honors numeric or date-form Retry-After headers with at least a 30-second cooldown. Advanced users can put a self-hosted or API-key Overpass-compatible HTTPS endpoint first in the fallback pool under **Frame & Dimensions**. [Provider coverage and usage policies](https://wiki.openstreetmap.org/wiki/Overpass_API#Public_Overpass_API_instances).
+Map fallback uses the three currently documented public, no-key operators with global OpenStreetMap coverage: Private.coffee (formerly Kumi), FOSSGIS Overpass, and VK Maps. Within supported parts of Europe and North America, the regional Dresel endpoint can handle the first query. Other frames start at Private.coffee. Successful request timings rank the non-Russian public providers, with VK Maps (`maps.mail.ru`) always last. Rankings use a rolling average within the active map worker, without extra quota-consuming probes; they are not a worldwide speed guarantee. A custom endpoint always takes priority. Provider names appear during loading. When another mirror is available, a detail request that receives no headers for 12 seconds can move on. A response already transferring has the normal 45-second request deadline. If a vector tile transfer stalls for 6.5 seconds, Automatic mode tries its mirror. If all vector sources fail, Overpass can supply requested detail within the operation budget. Rate-limited providers are temporarily skipped; the app honors numeric or date-form Retry-After headers with at least a 30-second cooldown. Advanced users can put a self-hosted or API-key Overpass-compatible HTTPS endpoint first in the fallback pool under **Area → Data provider options**. [Provider coverage and usage policies](https://wiki.openstreetmap.org/wiki/Overpass_API#Public_Overpass_API_instances).
 
 Worldwide coverage is subject to available source data. This Web Mercator application supports selections between 85°S and 85°N and does not support date-line-crossing frames. Changing an API server does not create missing building geometry or improve the source elevation resolution. Terrain tries Mapzen, then [Mapterhorn's 512-pixel Terrarium tiles](https://mapterhorn.com/data-access/), then Open-Elevation. Mapterhorn uses globally available zoom levels up to 12; its regional higher-zoom archives are not required.
 
-City geometry uses [OpenFreeMap](https://openfreemap.org/) and © [OpenMapTiles](https://openmaptiles.org/). Map features are © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Basemap cartography is © [OpenTopoMap](https://opentopomap.org/about). Elevation uses [Mapzen terrain tiles](https://registry.opendata.aws/terrain-tiles/) with [source credits and licence terms](https://github.com/tilezen/joerd/blob/master/docs/attribution.md). The Mapterhorn fallback has additional [source credits and licence terms](https://mapterhorn.com/attribution/). Preserve applicable credits when sharing exports.
+City geometry uses [OpenFreeMap](https://openfreemap.org/) and © [OpenMapTiles](https://openmaptiles.org/). Map features are © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Basemap cartography uses OpenFreeMap Positron and [OpenTopoMap](https://opentopomap.org/about) as a fallback. UI icons are from [Lucide](https://lucide.dev/). Elevation uses [Mapzen terrain tiles](https://registry.opendata.aws/terrain-tiles/) with [source credits and licence terms](https://github.com/tilezen/joerd/blob/master/docs/attribution.md). The Mapterhorn fallback has additional [source credits and licence terms](https://mapterhorn.com/attribution/). Preserve applicable credits when sharing exports.
 
 ### Other provider options
 

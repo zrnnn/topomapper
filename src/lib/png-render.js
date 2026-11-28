@@ -1,7 +1,10 @@
 // Decode before drawing. A late browser callback must never save a file
 // after the export has timed out and the user has retried.
 export async function drawSvgOnCanvas(ctx,markup,w,h,timeoutMs=30000){
-  const url=URL.createObjectURL(new Blob([markup],{type:'image/svg+xml;charset=utf-8'}));
+  const sizedMarkup=markup.replace(/<svg\b[^>]*>/,root=>root
+    .replace(/\bwidth="[^"]*"/,`width="${w}"`)
+    .replace(/\bheight="[^"]*"/,`height="${h}"`));
+  const url=URL.createObjectURL(new Blob([sizedMarkup],{type:'image/svg+xml;charset=utf-8'}));
   const image=new Image();
   let timer;
   try{

@@ -31,3 +31,12 @@ test('Image encoder watchdog expires without starting a late download',async()=>
   assert.equal(describeError(Error('Map download exceeds the data budget')).kind,'size');
   assert.equal(describeError(Error('HTTP 403')).kind,'access');
 });
+
+test('Loading failures retain the actual provider reason without exposing a personal endpoint',()=>{
+  const report=describeError(Error('Elevation endpoint https://terrain.example/private-key rejected HTTP 503'),'terrain');
+  assert.equal(report.title,'Elevation could not be loaded');
+  assert.match(report.message,/terrain.example.*HTTP 503/);
+  assert.doesNotMatch(report.technical,/private-key/);
+  assert.equal(describeError(Error('Mapzen terrain: request aborted by the provider'),'terrain').kind,'terrain');
+  assert.equal(describeError(Error('Elevation worker timed out after 85 seconds.'),'terrain').kind,'timeout');
+});

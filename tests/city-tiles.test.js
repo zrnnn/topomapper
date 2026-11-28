@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PbfWriter} from 'pbf';
-import {decodeCityTile,cityBuildingPlan} from '../src/lib/city-tiles.js';
+import {decodeCityTile,stitchTileWater} from '../src/lib/city-tiles.js';
 import {yLatitude} from '../src/lib/terrain.js';
 import {previewBuffers} from '../src/lib/preview-buffers.js';
 function polygonTile(rings,name='water'){
@@ -25,6 +25,18 @@ test('Vector water tiles preserve island holes and clip buffered geometry to the
   assert.equal(result.data.waterAreas.length,1);
   assert.equal(result.data.waterAreas[0].polygons[0].length,2);
   for(const [x,y] of result.data.waterAreas[0].polygons.flat(2)){assert.ok(x>=-1e-6&&x<=100.000001);assert.ok(y>=-1e-6&&y<=100.000001);}
+});
+test('Adjacent ocean tiles merge into one outline and keep dry islands',()=>{
+  const rect=(x0,y0,x1,y1)=>[[x0,y0],[x1,y0],[x1,y1],[x0,y1],[x0,y0]];
+  const merged=stitchTileWater([
+    {polygons:[[rect(0,0,50,100),rect(18,20,32,40).reverse()]]},
+    {polygons:[[rect(50.000001,0,100,100)]]}
+  ]);
+  assert.equal(merged.length,1);
+  const [outer,island]=merged[0].polygons[0];
+  assert.equal(outer.length,5);
+  assert.equal(island.length,5);
+  assert.ok(outer.every(([x])=>x===0||x===100));
 });
 test('Worker preview packing retains triangle positions and finite colors',()=>{
   const result=previewBuffers({v:[[0,0,0],[1,0,0],[0,1,0]],t:[[0,1,2]],colors:['#ffffff']});
@@ -69,7 +81,7 @@ test('Gateway failure switches to independent Shortbread tiles, including inland
   const result=await loadCityTiles({...state,renderBbox:frame},options);
   assert.equal(calls.length,3);
   assert.match(result.source,/VersaTiles/);
-  assert.equal(result.data.waterAreas.length,2);assert.equal(result.data.buildings.length,1);
+  assert.equal(result.data.waterAreas.length,1);assert.equal(result.data.buildings.length,1);
 });
 
 test('City-size features split into individual printable footprints, preserving holes',()=>{
@@ -81,12 +93,6 @@ test('City-size features split into individual printable footprints, preserving 
   assert.deepEqual(decoded.data.buildings.map(b=>b.polygons[0].length).sort(),[1,2]);
   assert.equal(new Set(decoded.data.buildings.map(b=>b.id)).size,2);
 });
-test('City building tile planning bounds Nuremberg, greater Berlin and oversized regions',()=>{
-  assert.equal(cityBuildingPlan({sw:{lat:49.39,lng:10.99},ne:{lat:49.50,lng:11.17}}).tiles.length,25);
-  assert.equal(cityBuildingPlan({sw:{lat:52.34,lng:13.09},ne:{lat:52.68,lng:13.76}}).tiles.length,238);
-  assert.equal(cityBuildingPlan({sw:{lat:35,lng:-10},ne:{lat:60,lng:20}}),null);
-});
-
 test('Geometry outside a cropped detail tile does not consume its vertex budget',()=>{
   const quadrant=[[10,20],[1600,20],[1600,1600],[10,1600]];
   const denseRing=Array.from({length:180004},(_,i)=>quadrant[i%4]);
@@ -105,4 +111,52 @@ test('A malformed polygon cannot discard another polygon in the same feature',as
   assert.equal(omitted,1);
   assert.equal(clipped[0].id,'mixed');
   assert.deepEqual(clipped[0].polygons,[[ring]]);
+});
+
+test('Only the failed XYZ request uses the mirror, and unsuccessful tiles can resume',async()=>{
+  const {loadCityTiles,vectorTilePlan}=await import('../src/lib/city-tiles.js');
+  const n=2**14;
+  const bounds={sw:{lat:yLatitude(5701/n)+1e-8,lng:8400/n*360-180+1e-8},
+    ne:{lat:yLatitude(5700/n)-1e-8,lng:8403/n*360-180-1e-8}};
+  const plan=vectorTilePlan(bounds,{native:true,maxZoom:14});
+  const lostX=plan.tiles[1].x, calls=[];
+  let recovered=false;
+  const bytes=polygonTile([[[32,32],[2000,32],[2000,2000],[32,2000]]]);
+  const options={neighborhood:true,fetchImpl:async url=>{
+    const parsed=new URL(url);
+    const primary=parsed.hostname.includes('openfreemap');
+    if(url.endsWith('planet')||url.endsWith('tiles.json'))return Response.json({
+      tiles:[(primary?'/partial-test-primary/':'/partial-test-mirror/')+'{z}/{x}/{y}'],maxzoom:14
+    });
+    const x=Number(parsed.pathname.split('/').at(-2));
+    calls.push([primary,x]);
+    if(!recovered&&x===lostX)return new Response(null,{status:502});
+    return new Response(primary?bytes:polygonTile([[[32,32],[2000,32],[2000,2000],[32,2000]]],'water_polygons'));
+  }};
+  const frame={...state,renderBbox:bounds};
+  const initial=await loadCityTiles(frame,options);
+  assert.equal(initial.coverage.done,2);
+  assert.equal(initial.coverage.total,3);
+  assert.equal(initial.data.waterAreas.length,2);
+  assert.deepEqual(calls.filter(([primary])=>!primary),[[false,lostX]]);
+  assert.match(initial.issues.join(' '),/502/);
+  recovered=true;
+  calls.length=0;
+  const retry=await loadCityTiles(frame,{...options,continuation:initial.coverage});
+  assert.deepEqual(calls,[[true,lostX]]);
+  assert.equal(retry.coverage.done,3);
+  assert.equal(retry.data.waterAreas.length,1);
+});
+
+test('City plans preserve Berlin footprint coverage and fall back to mapped urban areas for regions',async()=>{
+  const {adaptiveCityPlan,CITY_TILE_LIMIT}=await import('../src/lib/city-tiles.js');
+  const source={buildings:'building'},metadata={maxzoom:14,vector_layers:[{id:'building',minzoom:13}]};
+  const berlin={...state,wMm:240,hMm:240,renderBbox:{sw:{lat:52.34,lng:13.09},ne:{lat:52.68,lng:13.76}}};
+  const plan=adaptiveCityPlan(berlin,metadata,source,false,true);
+  assert.equal(plan.z,13);
+  assert.equal(plan.tiles.length,238);
+  assert.ok(plan.tiles.length<=CITY_TILE_LIMIT);
+  const regional=adaptiveCityPlan({...state,renderBbox:{sw:{lat:45,lng:6},ne:{lat:53,lng:18}}},metadata,source,false,true);
+  assert.equal(regional.blocksOnly,true);
+  assert.ok(regional.tiles.length<=48);
 });

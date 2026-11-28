@@ -63,15 +63,42 @@ try {
   await page.goto(url,{waitUntil:'networkidle'});
   const click = selector => page.locator(selector).click();
   const ready = () => page.waitForFunction(()=>document.querySelector('#modal').classList.contains('open') && !document.querySelector('#btnGen').disabled);
-  const step = target => click(`#modal [data-workspace-step="${target}"]`);
-  await click('#advancedControls > summary');
+  const step = async target => {
+    if(target==='export')return click('[data-workspace-step="export"]');
+    if(await page.locator('#modal').getAttribute('data-mode')===target)return click('[data-workspace-step="preview"]');
+    await click('[data-workspace-step="format"]');
+    await click('#choose'+target);
+    await click('#btnGen');
+    if(target==='2d')await page.locator('#load-labels').check();
+    await click('#btnGen');
+    await ready();
+  };
+  await page.locator('#btnGen:enabled').waitFor({state:'visible'});
+  const tooltip=page.locator('#control-tooltip');
+  const rail=page.locator('.studio-steps button');
+  assert.deepEqual(await rail.evaluateAll(buttons=>buttons.map(button=>[button.getAttribute('aria-label'),button.textContent.trim()])),
+    [['Area','1'],['Format','2'],['Layers','3'],['Preview','4'],['Export','5']]);
+  await page.locator('[data-workspace-step="preview"]').hover();
+  await tooltip.waitFor({state:'visible'});
+  assert.match(await tooltip.textContent(),/Load your map layers first/);
+  await page.keyboard.press('Escape');
+  await tooltip.waitFor({state:'hidden'});
+  await page.locator('[data-workspace-step="area"]').focus();
+  await page.keyboard.press('Tab');
+  await tooltip.waitFor({state:'visible'});
+  assert.match(await tooltip.textContent(),/Choose a 2D map or a 3D print/);
+  await click('#providerOptions > summary');
+  // This fixture provides Overpass and terrain responses. Vector fallback is
+  // covered separately with fixtures that include overlapping footprints.
+  await page.selectOption('#mapDetailSource','raw');
   await page.selectOption('#overpassProvider','NextGIS');
   await page.fill('#overpassKey','test-only');
   await page.selectOption('#overpassProvider','Geofabrik');
   assert.equal(await page.inputValue('#overpassKey'),'');
   await page.selectOption('#overpassProvider','');
   assert.equal(await page.locator('#overpassKey').count(),0);
-  await click('#advancedControls > summary');
+  await click('#providerOptions > summary');
+  await click('#btnGen');
   await click('#btnGen');
   for (const box of await page.locator('#purposeDialog input[type=checkbox]:enabled').all()) await box.check();
   await click('#btnGen');
@@ -140,6 +167,8 @@ try {
   assert.ok(lines(edited)>0 && lines(edited)<lines(original),'Export must read the edited contour density');
   const png = await download('#btnPNG','map.png');
   assert.equal(png.readUInt32BE(0),0x89504e47);
+  assert.equal(png.readUInt32BE(16),2363,'Default PNG should target 300 DPI at the chosen size');
+  assert.equal(await page.locator('#pngResVal').textContent(),'300 DPI');
   const density=png.indexOf(Buffer.from('pHYs'));
   assert.ok(density>0);
   assert.ok(Math.abs(png.readUInt32BE(16)*1000/png.readUInt32BE(density+4)-200)<.05);
@@ -175,16 +204,56 @@ try {
     assert.equal(image.errors,0); assert.equal(image.width,'200mm'); assert.ok(image.paths>1);
     if (preset==='shaded') assert.equal(image.shading,true);
   }
+  await step('2d');
+  await page.locator('#roadWidth').evaluate(slider=>{
+    slider.value='0.05';
+    slider.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  if(!await page.locator('#roadToggle').evaluate(el=>el.classList.contains('on')))await page.locator('#roadToggle').evaluate(el=>el.click());
+  await step('export');
+  const thinSvg=(await download('#btnSVG','fine-strokes.svg')).toString();
+  assert.match(thinSvg,/<g id="roads"[^>]*><path [^>]*stroke-width="0\.072"/);
+  assert.match((await download('#btnDXF','fine-strokes.dxf')).toString(),/ROADS_PRIMARY/);
+  await page.locator('#pngResRange').fill('5000');
+  assert.equal(await page.locator('#pngResVal').textContent(),'635 DPI');
+  const printPng=await download('#btnPNG','high-resolution.png');
+  assert.equal(printPng.readUInt32BE(16),5000);
+  assert.equal(printPng.readUInt32BE(20),3500);
+
   await step('3d');
   await page.waitForFunction(()=>document.querySelector('#modelTitle').textContent.includes('Quick preview ready'));
+  assert.ok(await page.locator('#model-relief').isHidden(),'Layer adjustments should start collapsed');
+  await click('.model-adjustments > summary');
+  await page.selectOption('#model-adjustment-layer','roads');
+  assert.ok(await page.locator('#model-relief').isHidden());
+  assert.ok(await page.locator('#model-roadWidth').isVisible());
+  await page.locator('#model-roadWidth').fill('150');
+  assert.equal(await page.locator('#model-roadWidth-value').textContent(),'150%');
+  await page.waitForFunction(()=>document.querySelector('#modelTitle').textContent.includes('Quick preview ready'));
+  await page.selectOption('#model-adjustment-layer','rivers');
+  assert.equal(await page.locator('#model-riverWidth-value').textContent(),'100%');
+  const customColors=[
+    ['terrain','Terrain','#d0bfa6'],
+    ['green','Green areas','#467852'],
+    ['water','Water','#356eac'],
+    ['rivers','Rivers','#54a9c4'],
+    ['roads','Roads','#493e37'],
+    ['buildings','Buildings','#c87146']
+  ];
+  for(const [layer,,color] of customColors){
+    await page.selectOption('#model-adjustment-layer',layer);
+    await page.locator('#model-layer-color').fill(color);
+  }
+  await page.selectOption('#model-adjustment-layer','rivers');
+  assert.equal(await page.inputValue('#model-layer-color'),'#54a9c4');
   await step('export');
   assert.ok(await page.locator('#prepareExportModel').isVisible());
   assert.equal(await page.locator('#exportStatusLabel').textContent(),'Ready to prepare');
   const previousDownloads=downloads.length;
   await page.locator('#prepareExportModel').evaluate(button=>{
     button.click();
-    const cancel=document.querySelector('#cancelExportPreparation');
-    if(cancel.hidden)throw new Error('Cancel action missing during preparation');
+    const cancel=document.querySelector('#cancelLoading');
+    if(!cancel.closest('dialog').open || cancel.disabled)throw new Error('Cancel action missing during preparation');
     cancel.click();
   });
   await page.waitForFunction(()=>document.querySelector('#modelTitle').textContent==='Cancelled');
@@ -202,16 +271,35 @@ try {
       assert.ok(file.equals(second),'The download link should reuse the generated file');
       const zip = await JSZip.loadAsync(file);
       const names = await zip.file('Metadata/model_settings.config').async('string');
-      for (const name of ['Terrain','Green areas','Water','Rivers','Roads','Buildings']) assert.ok(names.includes(`value="${name}"`));
+      assert.deepEqual(JSON.parse(await zip.file('Metadata/project_settings.config').async('string')), {
+        filament_colour:customColors.map(([, ,color])=>color.toUpperCase())
+      });
+      const xml = await zip.file('3D/3dmodel.model').async('string');
+      // Resolve the color by mesh ID, so a correct palette attached to the
+      // wrong layer still fails the check.
+      const materials=[...xml.matchAll(/<base name="([^"]+)" displaycolor="([^"]+)"\/>/g)];
+      const groups=new Map([...xml.matchAll(/<m:colorgroup id="(\d+)"><m:color color="([^"]+)"\/><\/m:colorgroup>/g)].map(([,id,color])=>[id,color]));
+      const objects=new Map([...xml.matchAll(/<object id="(\d+)" name="([^"]+)" type="model" pid="\d+" pindex="(\d+)"><mesh>(.*?)<\/mesh>/g)]
+        .map(([,id,name,defaultIndex,mesh])=>[name,{id,defaultIndex,mesh}]));
+      for(const [index,[,name,color]] of customColors.entries()){
+        assert.ok(objects.has(name),name);
+        const {id,defaultIndex,mesh}=objects.get(name);
+        const rgba=color.toUpperCase()+'FF';
+        assert.deepEqual(materials[Number(defaultIndex)].slice(1),[name,rgba]);
+        const faces=[...mesh.matchAll(/<triangle [^>]+ pid="(\d+)" p1="(\d+)"/g)];
+        assert.ok(faces.length&&faces.every(([,group,property])=>groups.get(group)===rgba&&property==='0'),name);
+        assert.ok(names.includes(`<part id="${id}" subtype="normal_part"><metadata key="name" value="${name}"/><metadata key="extruder" value="${index+1}"/>`));
+      }
     }
   }
   assert.equal(downloads.length-previousDownloads,4);
-  await click('#closePreview');
+  await click('[data-workspace-step="area"]');
   await page.setViewportSize({width:390,height:844});
   await click('#btnGen');
   await click('#choose3d');
+  await click('#btnGen');
   for(const box of await page.locator('#purposeDialog input[type=checkbox]').all()){
-    if(await box.isEnabled())await box.uncheck();
+    if(await box.isEnabled()&&await box.isVisible())await box.uncheck();
   }
   assert.ok(await page.locator('#btnGen').isDisabled());
   assert.match(await page.locator('#areaPolicyWarning').textContent(),/Select at least one layer/);
@@ -220,6 +308,14 @@ try {
   await click('#btnGen');
   await ready();
   assert.match(await source.textContent(),/No map layers requested/);
+  if(await page.locator('.model-adjustments').getAttribute('open')===null){
+    await click('.model-adjustments > summary');
+  }
+  assert.equal(await page.inputValue('#model-adjustment-layer'),'terrain');
+  assert.ok(await page.locator('#model-adjustment-layer option[value="roads"]').isDisabled());
+  await page.locator('#model-relief').fill('110');
+  assert.equal(await page.locator('#model-relief-value').textContent(),'110%');
+  assert.ok(await page.locator('#model-relief').evaluate(slider=>slider.getBoundingClientRect().right<=innerWidth));
   await preparePrintable();
   assert.equal(await page.locator('#exportModel').isDisabled(),false,await page.locator('#modelErrorTechnical').textContent());
   await step('export');
@@ -264,12 +360,23 @@ try {
     await slow.goto(url,{waitUntil:'networkidle'});
     await slow.locator('#btnGen').click();
     await slow.locator('#choose3d').click();
-    for(const box of await slow.locator('#purposeDialog input[type=checkbox]').all())if(await box.isEnabled())await box.uncheck();
+    await slow.locator('#btnGen').click();
+    for(const box of await slow.locator('#purposeDialog input[type=checkbox]').all())if(await box.isEnabled()&&await box.isVisible())await box.uncheck();
     await slow.locator('#load-terrain').check();
     await slow.locator('#load-roads').check();
     await slow.locator('#btnGen').click();
     await slow.locator('#cancelPreviewLoad').waitFor({state:'visible'});
+    const dialog=slow.locator('dialog.workspace-activity');
+    assert.equal(await dialog.count(),1);
+    assert.ok(await dialog.evaluate(el=>el.matches(':modal')&&el.contains(document.activeElement)));
+    const loadingBox=await dialog.boundingBox();
+    await slow.waitForTimeout(1100);
+    assert.deepEqual(await dialog.boundingBox(),loadingBox,'Changing progress text must not move the loading window');
     await Promise.race([pendingRoad,slow.waitForTimeout(10000).then(()=>{throw Error('Road request never started');})]);
+    await dialog.locator('.workspace-spinner').waitFor({state:'visible'});
+    await slow.mouse.click(6,6);
+    assert.ok(await dialog.isVisible(),'Clicking behind the dialog must not interrupt an active load');
+    assert.equal(await slow.locator('[data-workspace-step="preview"]').getAttribute('aria-current'),'step');
     await slow.locator('#cancelPreviewLoad').click();
     await slow.locator('#prepareExportModel').waitFor({state:'visible'});
     assert.match(await slow.locator('#exportCoverageWarning').innerText(),/coverage for roads\./);
@@ -286,7 +393,7 @@ try {
     releaseRoad();
     await slow.locator('#retryMapLayers').click();
     await slow.waitForFunction(()=>!document.querySelector('#btnGen').disabled && !document.querySelector('#retryMapLayers').hidden);
-    await slow.locator('#modal [data-workspace-step="export"]').click();
+    await slow.locator('[data-workspace-step="export"]').click();
     assert.match(await slow.locator('#terrainSource').innerText(),/429|rate limit/i);
     assert.match(await slow.locator('#exportCoverageWarning').innerText(),/coverage for roads/);
     await slow.selectOption('#model-format','stl');
@@ -297,11 +404,11 @@ try {
     const mesh=await readFile(stlPath);
     assert.ok(mesh.readUInt32LE(80)>0);
     assert.equal(mesh.length,84+50*mesh.readUInt32LE(80));
-    await slow.locator('#modal [data-workspace-step="3d"]').click();
+    await slow.locator('[data-workspace-step="preview"]').click();
     await slow.locator('#model-width').fill('1');
     await slow.locator('#model-width').press('Tab');
     await slow.locator('#modelError').waitFor({state:'visible'});
-    await slow.locator('#modal [data-workspace-step="export"]').click();
+    await slow.locator('[data-workspace-step="export"]').click();
     let invalidDownloads=0;
     slow.on('download',()=>invalidDownloads++);
     await slow.locator('#prepareExportModel').click();
@@ -350,7 +457,8 @@ try {
     assert.equal(await recovery.locator('#searchStatus').textContent(),'');
     await recovery.locator('#btnGen').click();
     await recovery.locator('#choose2d').click();
-    for(const box of await recovery.locator('#purposeDialog input[type=checkbox]').all())if(await box.isEnabled())await box.uncheck();
+    await recovery.locator('#btnGen').click();
+    for(const box of await recovery.locator('#purposeDialog input[type=checkbox]').all())if(await box.isEnabled()&&await box.isVisible())await box.uncheck();
     await recovery.locator('#load-water').check();
     await recovery.locator('#btnGen').click();
     await recovery.waitForFunction(()=>document.querySelector('#modal').classList.contains('open')&&!document.querySelector('#btnGen').disabled);
@@ -362,12 +470,13 @@ try {
     await recovery.locator('#btnGen').click();
     await recovery.locator('#choose3d').click();
     await recovery.locator('#btnGen').click();
+    await recovery.locator('#btnGen').click();
     await Promise.race([elevationRequest,recovery.waitForTimeout(8000).then(()=>{throw Error('Elevation request never started');})]);
-    await recovery.locator('#cancelGeneration').click();
+    await recovery.locator('#cancelLoading').click();
     releaseElevation();
     await recovery.locator('#previousPreview').click();
     assert.equal(await recovery.locator('#modal').getAttribute('data-mode'),'2d');
-    await recovery.locator('#modal [data-workspace-step="export"]').click();
+    await recovery.locator('[data-workspace-step="export"]').click();
     const previousDownload=recovery.waitForEvent('download');
     await recovery.locator('#btnSVG').click();
     const previousPath=join(directory,'previous-after-cancel.svg');
@@ -376,6 +485,58 @@ try {
     assert.match(previousDrawing,/width="200mm" height="140mm"/);
     assert.match(previousDrawing,/id="waterAreas"/);
   }finally{releaseSearch();releaseElevation();await recoveryContext.close();}
+  // Force a reload during the first elevation request, then fail and recover
+  // the same terrain-only job without returning to the Area step.
+  const interruptedContext=await browser.newContext({viewport:{width:390,height:844}});
+  const interrupted=await interruptedContext.newPage();
+  interrupted.on('pageerror',error=>errors.push(error.message));
+  let elevationMode='hold',releaseTile,markTileStarted;
+  const heldTile=new Promise(resolve=>{releaseTile=resolve;});
+  const tileStarted=new Promise(resolve=>{markTileStarted=resolve;});
+  await interruptedContext.route('**/*',async route=>{
+    const target=new URL(route.request().url());
+    if(target.origin===new URL(url).origin)return route.continue();
+    if(target.pathname.includes('/terrarium/')||/mapterhorn|open-elevation/.test(target.hostname)){
+      if(elevationMode==='hold'){markTileStarted();await heldTile;return route.abort().catch(()=>{});}
+      if(elevationMode==='fail')return route.fulfill({status:503,body:'Fixture elevation outage'});
+    }
+    if(target.pathname.endsWith('.png'))return route.fulfill({contentType:'image/png',body:Buffer.from(tile,'base64')});
+    return route.abort();
+  });
+  try{
+    await interrupted.goto(url);
+    await interrupted.locator('#btnGen').click();
+    await interrupted.locator('#choose3d').click();
+    await interrupted.locator('#btnGen').click();
+    for(const box of await interrupted.locator('#layerChoice input[type=checkbox]').all()){
+      if(await box.isEnabled()&&await box.isVisible())await box.uncheck();
+    }
+    await interrupted.locator('#load-terrain').check();
+    await interrupted.locator('#btnGen').click();
+    await Promise.race([tileStarted,interrupted.waitForTimeout(8000).then(()=>{throw Error('Elevation tile never started');})]);
+    const layerStep=interrupted.locator('[data-workspace-step="layers"]');
+    const spinner=interrupted.locator('dialog.workspace-activity .workspace-spinner');
+    assert.equal(await layerStep.getAttribute('aria-current'),'step','Elevation loading must leave Layers active');
+    assert.ok(await spinner.isVisible(),'The map must show the loading circle while the provider is pending');
+    elevationMode='fail';
+    await interrupted.reload();
+    releaseTile();
+    await interrupted.locator('#generationError').waitFor({state:'visible'});
+    assert.equal(await layerStep.getAttribute('aria-current'),'step');
+    assert.match(await interrupted.locator('#generationErrorMessage').innerText(),/page reloaded while loading elevation/);
+    assert.ok(await interrupted.locator('#load-terrain').isChecked());
+    assert.equal(await interrupted.locator('#load-water').isChecked(),false);
+    await interrupted.locator('#retryGeneration').click();
+    await interrupted.locator('#generationError').waitFor({state:'visible'});
+    assert.match(await interrupted.locator('#generationErrorMessage').innerText(),/Mapzen terrain.*HTTP 503.*Mapterhorn terrain.*HTTP 503.*Open-Elevation.*HTTP 503/);
+    assert.equal(await layerStep.getAttribute('aria-current'),'step');
+    assert.ok(await spinner.isHidden(),'The loading circle must stop on failure');
+    elevationMode='ready';
+    await interrupted.locator('#retryGeneration').click();
+    await interrupted.locator('#preview3d canvas').waitFor({state:'visible'});
+    assert.equal(await interrupted.locator('[data-workspace-step="preview"]').getAttribute('aria-current'),'step');
+    assert.ok(await interrupted.locator('#generationError').isHidden());
+  }finally{releaseTile();await interruptedContext.close();}
   assert.deepEqual(errors,[]);
   console.log('Verified SVG, DXF, PNG, 3MF, STL and OBJ downloads in',directory);
 } finally {

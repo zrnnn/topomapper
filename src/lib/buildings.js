@@ -29,6 +29,7 @@ export function isLandmark(tags) {
 }
 
 function buildingRank(record) {
+  if(record.landmarkModel)return 4;
   if(record.landmark)return 3;
   if(record.part || record.height?.estimated===false)return 2;
   return record.height?.source==='levels' || (record.height?.source==='tile' && record.height.metres>=50)?1:0;
@@ -41,7 +42,7 @@ export function prepareBuildingLod(buildings,{minArea=.5,minDimension=0,toleranc
   const candidates=(buildings||[]).flatMap(building=>{
     const polygons=building.polygons.filter(polygon=>{
       const ring=polygon[0]||[];
-      if(ring.length<4 || footprintArea(polygon)<minArea)return false;
+      if(ring.length<4 || (!building.landmarkModel && footprintArea(polygon)<minArea))return false;
       if(!minDimension)return true;
       const {minX,minY,maxX,maxY}=ringBounds(ring);
       return maxX-minX>=minDimension && maxY-minY>=minDimension;
@@ -71,6 +72,25 @@ export function limitCityFootprints(records,maxPoints,maxCount=2500){
     if(kept.length===maxCount)break;
   }
   return kept;
+}
+
+// A tile may contain only one clipped piece of an OSM outline. Compare
+// overlap against the tile footprint, including holes, before keeping it.
+export function mergeBuildingFootprints(osm,tiles,width,height){
+  if(!osm.length)return tiles;
+  const parents=osm.filter(record=>!record.part||record.outline);
+  const lookup=footprintIndex(parents,width,height);
+  const unmatched=tiles.filter(tile=>{
+    const area=tile.footprint??tile.polygons.reduce((sum,p)=>sum+footprintArea(p),0);
+    for(const raw of lookup(footprintBounds(tile))){
+      try{
+        const overlap=polygonClipping.intersection(raw.polygons,tile.polygons);
+        if(overlap.reduce((sum,p)=>sum+footprintArea(p),0)>=area*.75)return false;
+      }catch{ /* Keep tile geometry if an overlap cannot be established. */ }
+    }
+    return true;
+  });
+  return osm.concat(unmatched);
 }
 
 // Carve only retained, printable parts. Tiny or omitted parts leave their

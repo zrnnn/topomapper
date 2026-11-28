@@ -1,103 +1,154 @@
 <script>
   import { onMount } from 'svelte';
+  import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line';
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import ArrowRight from '@lucide/svelte/icons/arrow-right';
+  import BookOpen from '@lucide/svelte/icons/book-open';
+  import Box from '@lucide/svelte/icons/box';
+  import Building2 from '@lucide/svelte/icons/building-2';
+  import Circle from '@lucide/svelte/icons/circle';
+  import Eye from '@lucide/svelte/icons/eye';
+  import Hexagon from '@lucide/svelte/icons/hexagon';
+  import Landmark from '@lucide/svelte/icons/landmark';
+  import Layers3 from '@lucide/svelte/icons/layers-3';
+  import MapPin from '@lucide/svelte/icons/map-pin';
+  import MapIcon from '@lucide/svelte/icons/map';
+  import Mountain from '@lucide/svelte/icons/mountain';
+  import PanelsTopLeft from '@lucide/svelte/icons/panels-top-left';
+  import RectangleHorizontal from '@lucide/svelte/icons/rectangle-horizontal';
+  import RectangleVertical from '@lucide/svelte/icons/rectangle-vertical';
+  import Search from '@lucide/svelte/icons/search';
+  import Square from '@lucide/svelte/icons/square';
   import { base } from '$app/paths';
+  import { describeError } from '$lib/operation-status';
   import { DESIGN_PRESETS } from '$lib/presets';
-  import { MODEL_PRESETS } from '$lib/model';
+  import { MODEL_PRESETS,MODEL_LAYERS } from '$lib/model';
   import WorkflowChrome from '$lib/WorkflowChrome.svelte';
   import {LAYER_CHOICES} from '$lib/layer-selection.js';
+  import {attachTooltips} from '$lib/tooltips.js';
 
   import {keyedProviders} from '$lib/map-providers.js';
   let overpassProvider='';
+  const steps=[
+    ['area','Area',MapPin,'Choose the place and frame to map.'],
+    ['format','Format',PanelsTopLeft,'Choose a 2D map or a 3D print.'],
+    ['layers','Layers',Layers3,'Choose which map features to load.'],
+    ['preview','Preview',Eye,'Review and adjust your map.'],
+    ['export','Export',ArrowDownToLine,'Choose a file type and download.']
+  ];
+  const shapes=[
+    ['rect','Rectangle',RectangleHorizontal],['sq','Square',Square],['circle','Circle',Circle],
+    ['din_l','Landscape',RectangleHorizontal],['din_p','Portrait',RectangleVertical],['hex','Hexagon',Hexagon]
+  ];
+  const examples=[
+    ['berlin','Berlin','Citywide',MapIcon],['manhattan','Manhattan','Dense skyline',Building2],
+    ['matterhorn','Matterhorn','Alpine relief',Mountain],['k2','K2','High mountain',Mountain],
+    ['giza','Giza','Pyramid plateau',Landmark],['rome','Colosseum','Historic Rome',Landmark]
+  ];
   onMount(() => {
     let cancelled = false;
     let cleanup;
+    const detachTooltips=attachTooltips(document.getElementById('control-tooltip'));
     import('$lib/topomapper').then(({ initTopomapper }) => {
       if(!cancelled) cleanup = initTopomapper();
-    }).catch(() => {
-      const status = document.getElementById('generationStatus');
-      if(status) status.textContent = 'The app could not start. Please reload this page.';
+    }).catch(error => {
+      if(cancelled)return;
+      const report=describeError(error,'startup');
+      document.getElementById('generationPanel').dataset.state='error';
+      document.getElementById('generationError').hidden=false;
+      document.getElementById('generationTitle').textContent=report.title;
+      document.getElementById('generationErrorTitle').textContent=report.title;
+      document.getElementById('generationErrorAction').textContent=report.action;
+      document.getElementById('generationStatus').textContent=report.action;
+      document.getElementById('generationErrorMessage').textContent=report.message;
+      document.getElementById('generationErrorTechnical').textContent=report.technical;
     });
-    return () => { cancelled = true; cleanup?.(); };
+    return () => { cancelled = true; cleanup?.(); detachTooltips(); };
   });
 </script>
 
 <svelte:head>
   <title>Topomapper</title>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700&family=DM+Sans:wght@400;500;600;700;800&display=swap" />
 </svelte:head>
 
-<div id="loader" class="loader"><div class="spinner"></div><span id="loaderText">Loading...</span><progress id="loaderProgress" max="100" aria-label="Operation progress"></progress></div>
 
 <header class="top-header">
   <a class="top-brand" href={base + '/'} aria-label="Topomapper home">
-    <img class="top-logo" src={base + '/assets/topomapper-mark.svg'} alt="" width="44" height="44">
-    <span class="brand-lockup"><span class="brand-wordmark">topomapper<span class="brand-period">.</span></span><span class="brand-descriptor">Landscape studio</span></span>
+    <img class="brand-icon" src={base+'/favicon.svg'} alt="" width="38" height="38" />
+    <span class="brand-wordmark">Topomapper</span>
   </a>
-  <span class="brand-caption">A place. A perspective. Something to make.</span>
+  <a class="studio-help" href="https://github.com/zrnnn/topomapper#readme" target="_blank" rel="noopener noreferrer">
+    <BookOpen size={17} aria-hidden="true" /><span>User guide</span>
+  </a>
 </header>
+
+<nav class="studio-steps" aria-label="Map workflow">
+  {#each steps as [key,label,Icon,help],i}
+    <button type="button" data-workspace-step={key} aria-label={label} data-tooltip={label+' · '+help} aria-current={i===0?'step':undefined} disabled={i>0}>
+      <svelte:component this={Icon} size={22} strokeWidth={1.8} aria-hidden="true" />
+      <span class="workflow-number" aria-hidden="true">{i+1}</span>
+    </button>
+  {/each}
+</nav>
 
 <div class="sidebar">
   <div class="scroll-content">
-    <div id="selectionInputs">
-    <div class="hero">
-      <div class="hero-eyebrow">Topo Studio</div>
-      <h1 class="hero-title">Your place. On paper or in 3D.</h1>
-      <p class="hero-copy">Choose an area, pick 2D or 3D, then customize and export.</p>
-      <div class="hero-flow">
-        <span>Area</span>
-        <span>2D / 3D</span>
-        <span>Export</span>
+    <section id="selectionInputs" aria-labelledby="areaHeading">
+      <div class="step-intro">
+        <h1 id="areaHeading" tabindex="-1">Choose an area</h1>
+        <p>Search for a place or move the map. The outline shows what will be included.</p>
       </div>
-      <div class="hero-card">
-        <div class="hero-card-map"></div>
-        <div class="hero-card-meta">
-          <div class="hero-card-title">Schloss Neuschwanstein</div>
-          <div class="hero-card-sub">200 x 140 mm &middot; Contours</div>
+      <div class="group">
+        <label class="ui-label" for="searchInp">Location</label>
+        <div class="search-container">
+          <input type="text" id="searchInp" placeholder="City, region, or landmark" autocomplete="off">
+          <button id="searchButton" class="btn-secondary" type="button" aria-label="Search" data-tooltip="Find the place on the map."><Search size={18} aria-hidden="true" /></button>
+          <div id="suggestionBox" class="suggestions"></div>
         </div>
+        <div id="searchStatus" class="status-text" role="status"></div>
       </div>
-    </div>
 
-    <div class="group">
-      <label class="ui-label" for="searchInp">Location Search</label>
-      <div class="search-container">
-        <input type="text" id="searchInp" placeholder="City, Region..." autocomplete="off">
-        <button id="searchButton" class="btn-secondary" type="button">Search</button>
-        <div id="suggestionBox" class="suggestions"></div>
-      </div>
-      <div id="searchStatus" class="status-text" role="status"></div>
-    </div>
-
-    <details class="accordion" id="advancedControls">
-      <summary>
-        <span>Frame & Dimensions</span>
-        <span class="accordion-meta">Advanced</span>
-      </summary>
-      <div class="accordion-body">
-        <div class="group">
-          <label class="ui-label" for="shapeSel">Format</label>
-          <select id="shapeSel" style="margin-bottom:12px;">
-            <option value="rect">Rectangle</option>
-            <option value="din_l">DIN Landscape</option>
-            <option value="din_p">DIN Portrait</option>
-            <option value="sq">Square</option>
-            <option value="circle">Circle</option>
-            <option value="hex">Hexagon</option>
-          </select>
-          <div class="input-grid">
-            <div><label class="ui-label" for="dimW">Width (mm)</label><input type="number" id="dimW" min="50" max="300" value="200"></div>
-            <div><label class="ui-label" for="dimH">Height (mm)</label><input type="number" id="dimH" min="50" max="300" value="140"></div>
+      <details class="accordion" id="advancedControls">
+        <summary>Shape and size</summary>
+        <div class="accordion-body">
+          <div class="group">
+            <fieldset class="shape-picker">
+              <legend class="ui-label">Frame shape</legend>
+              <div class="shape-grid">
+                {#each shapes as [key,label,Icon]}
+                  <label class="shape-option">
+                    <input type="radio" name="frame-shape" value={key} checked={key==='rect'} data-frame-shape />
+                    <svelte:component this={Icon} size={20} strokeWidth={1.7} aria-hidden="true" /><span>{label}</span>
+                  </label>
+                {/each}
+              </div>
+            </fieldset>
+            <div class="input-grid">
+              <div><label class="ui-label" for="dimW">Width (mm)</label><input type="number" id="dimW" min="50" max="300" value="200" data-tooltip="Sets the physical width of the exported map."></div>
+              <div><label class="ui-label" for="dimH">Height (mm)</label><input type="number" id="dimH" min="50" max="300" value="140" data-tooltip="Sets the physical height of the exported map."></div>
+            </div>
           </div>
         </div>
-        <div class="group">
-          <span class="ui-label">Step 1 - Choose Frame</span>
-          <p style="font-size:12px; color:var(--color-text-sec); margin-top:6px; line-height:1.4;">
-            Frame a print up to 300 × 300 mm. Next, choose 2D artwork or a 3D model and the layers to load.
-          </p>
+      </details>
+
+      <div class="area-examples" aria-label="Example areas">
+        <span class="ui-label">Explore an example</span>
+        <div class="example-grid">
+          {#each examples as [key,name,subtitle,Icon],i}
+            <button type="button" data-example-area={key} data-example-kind={i<2?'city':i<4?'mountain':'landmark'}>
+              <svelte:component this={Icon} size={17} aria-hidden="true" /><strong>{name}</strong><span>{subtitle}</span>
+            </button>
+          {/each}
         </div>
+      </div>
+
+      <details class="source-details" id="providerOptions">
+        <summary>Data provider options</summary>
         <div class="group">
           <label class="ui-label" for="mapDetailSource">Map detail source</label>
-          <select id="mapDetailSource"><option value="auto">Automatic · fast vector tiles</option><option value="raw">Detailed OpenStreetMap · Overpass</option></select>
-          <p class="control-help">Automatic is best for cities. For towers and wings with separately mapped heights, select Detailed OpenStreetMap and a 3D frame up to 1 km².</p>
+          <select id="mapDetailSource"><option value="auto">Automatic · OpenStreetMap and tiles</option><option value="raw">Detailed OpenStreetMap · Overpass</option></select>
+          <p class="control-help">Automatic prioritizes detailed buildings on smaller frames and adds vector footprints when needed. A 3D frame up to 1 km² can include separately mapped towers and wings.</p>
           <label class="ui-label" for="overpassProvider">Optional Overpass provider</label>
           <select id="overpassProvider" bind:value={overpassProvider}>
             <option value="">Public services or custom URL</option>
@@ -113,40 +164,48 @@
             <p class="control-help">Public services work without a key. A custom endpoint receives detailed map requests first.</p>
           {/if}
         </div>
-      </div>
-    </details>
+      </details>
 
-    </div>
-    <section id="purposeDialog" class="area-setup" hidden aria-label="Choose output and layers">
-      <div class="section-heading"><span class="ui-label">Set up your map</span><button id="backToArea" type="button" class="btn-secondary">Back</button></div>
-      <h2>What would you like to make?</h2>
-      <div class="purpose-grid"><button id="choose2d" type="button" class="purpose-card" aria-pressed="true"><strong>2D map</strong><span>Paper · image · laser</span></button><button id="choose3d" type="button" class="purpose-card" aria-pressed="false"><strong>3D print</strong><span>3MF · STL · OBJ</span></button></div>
-      <p id="areaSummary" class="control-help"></p>
-      <h3>Layers to load</h3>
-      <p class="control-help">Select the layers your print needs. You can adjust their appearance in Preview.</p>
-      <div class="load-layer-list">
-        {#each LAYER_CHOICES as [key,label,description]}
-          <label class="load-layer-row" for={'load-'+key}><span><strong>{label}</strong><small>{description}</small></span><input id={'load-'+key} data-load-layer={key} type="checkbox" role="switch" checked /></label>
-        {/each}
-      </div>
-      <p id="areaPolicyWarning" class="inline-notice" role="status" hidden></p>
-      <p class="control-help">Sources and mirrors are selected automatically. Wait for all selected layers for a complete export, or export the available layers from Preview.</p>
     </section>
-    <div class="sidebar-footer">
-      <a href="https://github.com/zrnnn/topomapper" target="_blank" rel="noopener noreferrer">Topomapper</a>
-      · Elevation: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener noreferrer">Mapzen terrain sources</a>
-    </div>
+
+    <section id="purposeDialog" class="area-setup" hidden aria-label="Set up your map">
+      <div id="formatChoice">
+        <div class="step-intro"><h1 id="formatHeading" tabindex="-1">Choose a format</h1><p>What would you like to make?</p></div>
+        <div class="purpose-grid">
+          <button id="choose2d" type="button" class="purpose-card" aria-pressed="true">
+            <span class="purpose-icon paper" aria-hidden="true"><MapIcon size={22} strokeWidth={1.7} /></span>
+            <strong>2D map</strong><span>Artwork, paper prints or laser cutting</span><small>SVG · PNG · DXF</small>
+          </button>
+          <button id="choose3d" type="button" class="purpose-card" aria-pressed="false">
+            <span class="purpose-icon relief" aria-hidden="true"><Box size={22} strokeWidth={1.7} /></span>
+            <strong>3D print</strong><span>Terrain relief or an architectural model</span><small>3MF · STL · OBJ</small>
+          </button>
+        </div>
+      </div>
+      <div id="layerChoice" hidden>
+        <div class="step-intro"><h1 id="layersHeading" tabindex="-1">Choose your layers</h1><p>Turn on the features you want in the finished map.</p></div>
+        <div class="load-layer-list">
+          {#each LAYER_CHOICES as [key,label,description]}
+            <label class="load-layer-row" for={'load-'+key}><span><strong>{label}</strong><small>{description}</small></span><input id={'load-'+key} data-load-layer={key} type="checkbox" role="switch" checked /></label>
+          {/each}
+        </div>
+        <p id="areaPolicyWarning" class="inline-notice" role="status" hidden></p>
+      </div>
+      <p id="areaSummary" class="frame-summary"></p>
+    </section>
   </div>
   <div class="generation-actions">
     <div id="generationPanel" class="operation-panel" data-state="idle">
-      <div class="operation-head"><span id="generationIcon" class="operation-icon" aria-hidden="true">1</span><div><strong id="generationTitle">Area ready</strong><span id="generationStatus" role="status" aria-live="polite">Move the map to frame your area, then continue.</span></div><span id="generationPercent" class="operation-percent"></span></div>
+      <div class="operation-head"><span id="generationIcon" class="operation-icon" aria-hidden="true"><Layers3 size={17}/></span><div><strong id="generationTitle">Area ready</strong><span id="generationStatus" role="status" aria-live="polite">Move the map to frame your area, then continue.</span></div><span id="generationPercent" class="operation-percent"></span></div>
       <progress id="generationProgress" max="100" hidden aria-label="Area data progress"></progress>
       <div id="generationSteps" class="operation-steps" hidden aria-label="Generation phases"><span data-phase="terrain">Elevation</span><span data-phase="map">Map layers</span><span data-phase="render">Preview</span></div>
       <div id="generationError" class="error-report" hidden role="alert"><strong id="generationErrorTitle"></strong><span id="generationErrorMessage"></span><span id="generationErrorAction" class="error-action"></span><details><summary>Technical details</summary><code id="generationErrorTechnical"></code></details></div>
     </div>
-    <button id="btnGen" class="btn-main" disabled>Starting map studio…</button>
+    <div class="step-actions">
+      <button id="backToArea" type="button" class="btn-secondary" hidden><ArrowLeft size={16} aria-hidden="true" /> Back</button>
+      <button id="btnGen" class="btn-main" disabled><span id="nextActionText">Starting map studio…</span><ArrowRight size={17} aria-hidden="true" /></button>
+    </div>
     <button id="retryGeneration" class="btn-secondary" type="button" hidden>Retry loading this area</button>
-    <button id="cancelGeneration" class="btn-secondary" type="button" hidden>Cancel generation</button>
     <button id="previousPreview" class="btn-secondary" type="button" hidden>Open previous preview</button>
   </div>
 </div>
@@ -166,7 +225,19 @@
 
 
 
-<div class="modal-overlay" id="modal" role="dialog" aria-modal="true" aria-label="Preview and export" tabindex="-1">
+<dialog class="workspace-activity" aria-labelledby="activityTitle" aria-describedby="activityDetail">
+  <span class="workspace-spinner" aria-hidden="true"></span>
+  <h2 id="activityTitle" data-activity-title role="status">Loading map</h2>
+  <p data-activity-value></p>
+  <progress max="100" aria-label="Current operation progress"></progress>
+  <p id="activityDetail" data-activity-detail></p>
+  <div class="activity-actions">
+    <button id="cancelLoading" data-activity-cancel class="btn-secondary" type="button">Cancel</button>
+    <button id="cancelPreviewLoad" data-activity-use-loaded class="btn-secondary" type="button" hidden>Use loaded layers &amp; open Export</button>
+  </div>
+</dialog>
+
+<section class="modal-overlay" id="modal" aria-label="Preview and export">
   <div class="modal-card">
     <div class="preview-stage">
       <WorkflowChrome preview={true} />
@@ -174,25 +245,48 @@
       <div id="preview3d" class="mode-3d"></div>
     </div>
     <div class="export-side">
-      <div style="display:flex; justify-content:space-between; align-items:center;">
-        <div>
-          <h2 style="margin:0; font-size:24px; font-weight:800; letter-spacing:-1px;">Map Studio</h2>
-
-        </div>
-        <button id="closePreview" aria-label="Close preview" style="border:none;background:none;font-size:32px;cursor:pointer;color:var(--color-text-sec);">&times;</button>
+      <div class="inspector-scroll">
+      <div class="step-intro preview-intro">
+        <h2 id="previewHeading" tabindex="-1">Refine your map</h2>
+        <p id="previewIntro">Choose a style and check the details.</p>
+      </div>
+      <div id="previewGenerationError" class="error-report" hidden role="alert">
+        <strong id="previewGenerationErrorTitle"></strong>
+        <p id="previewGenerationErrorMessage"></p>
+        <p class="error-action" id="previewGenerationErrorAction"></p>
+        <button id="retryPreviewGeneration" class="btn-secondary" type="button">Retry loading this area</button>
       </div>
       <div class="step-content" data-step="3">
         <p id="exportCoverageWarning" class="coverage-warning" role="status" hidden></p>
         <section class="model-download mode-3d" aria-labelledby="modelDownloadHeading">
-          <h3 id="modelDownloadHeading">Download your 3D map</h3>
+          <h3 id="modelDownloadHeading" class="visually-hidden">3D file formats</h3>
           <label class="ui-label" for="model-format">File format</label>
           <select id="model-format" aria-describedby="modelFormatHelp"><option value="3mf">3MF · multicolor print</option><option value="stl">STL · single mesh</option><option value="obj">OBJ · 3D editing</option></select>
           <p class="control-help" id="modelFormatHelp"></p>
           <button id="prepareExportModel" class="btn-main">Prepare &amp; download 3MF</button>
-          <button id="cancelExportPreparation" class="btn-secondary" hidden>Cancel preparation</button>
           <button id="exportModel" class="btn-main" hidden disabled>Download 3MF</button>
           <a id="modelFileLink" hidden download>Download again</a>
         </section>
+        <div class="mode-2d">
+          <section class="inspector-section" aria-labelledby="vectorFilesHeading">
+            <h3 id="vectorFilesHeading" class="inspector-heading">Vector files</h3>
+            <div class="file-actions">
+              <button id="btnSVG" class="btn-secondary" data-tooltip="Editable paths, strokes, and fills for drawing tools.">Download SVG</button>
+              <button id="btnDXF" class="btn-main" data-tooltip="Editable outlines and named layers for CAD and laser cutting.">Download DXF</button>
+            </div>
+            <p class="control-help">Editable files for engraving, plotting, and CAD.</p>
+          </section>
+          <section class="inspector-section" aria-labelledby="printImageHeading">
+            <h3 id="printImageHeading" class="inspector-heading">Print image</h3>
+            <div class="model-scale-control">
+              <label class="ui-label" for="pngResRange">PNG resolution</label>
+              <output id="pngResVal" for="pngResRange">300 DPI</output>
+              <input type="range" id="pngResRange" min="500" max="5000" step="1" value="2363" data-unit=" px" aria-describedby="pngResSize" data-tooltip="Higher DPI adds pixels at the same print size.">
+            </div>
+            <p id="pngResSize" class="control-help">2,363 × 1,654 px</p>
+            <button id="btnPNG" class="btn-main">Download PNG</button>
+          </section>
+        </div>
         <div class="export-status" id="exportStatus">
           <div class="export-status-head">
             <span class="export-status-title">Export Status</span>
@@ -207,34 +301,11 @@
           <progress id="exportProgress" max="100" value="0" aria-label="Export progress"></progress>
           <div id="exportError" class="error-report" hidden role="alert"><strong id="exportErrorTitle"></strong><span id="exportErrorMessage"></span><span id="exportErrorAction" class="error-action"></span><details><summary>Technical details</summary><code id="exportErrorTechnical"></code></details><button id="retryExport" class="btn-secondary" type="button">Retry export</button></div>
         </div>
-        <div class="mode-2d">
-      <div class="group">
-        <div class="ui-label">Vector drawing · DXF or SVG</div>
-        <button id="btnDXF" class="btn-main">Download DXF</button>
-        <button id="btnSVG" class="btn-secondary">Download SVG · sharp vector</button>
-        <p class="control-help">SVG preserves fill colors and exact line widths in millimetres. DXF preserves vector outlines and courtyards. Use PNG or SVG to keep shaded relief.</p>
       </div>
-
-      <div class="group">
-        <div class="ui-label">Print image · PNG</div>
-        <label class="ui-label" for="pngResRange" style="margin-top:10px; font-size:10px;">Resolution (Long Edge)</label>
-        <div class="cust-row" style="margin-bottom:8px;">
-          <input type="range" id="pngResRange" min="500" max="5000" step="100" value="2000">
-          <span id="pngResVal" style="font-size:12px; font-weight:700; width:60px;">2000px</span>
-        </div>
-        <button id="btnPNG" class="btn-main" style="color:#F5F7FB;">Download PNG</button>
-      </div>
-      </div>
-      </div>
-      <div id="modelFeedback" class="model-feedback operation-panel mode-3d" data-state="idle"><div class="operation-head"><span class="operation-icon" aria-hidden="true">3D</span><div><strong id="modelTitle">3D model</strong><p id="modelStatus" role="status" aria-live="polite">Choose settings, then update the model.</p></div><span id="modelPercent" class="operation-percent"></span></div><progress id="modelProgress" max="100" hidden aria-label="3D model progress"></progress><div id="modelError" class="error-report" hidden role="alert"><span id="modelErrorAction" class="error-action"></span><details><summary>Technical details</summary><code id="modelErrorTechnical"></code></details></div><button id="retryModel" class="btn-secondary" hidden>Retry model</button><button id="cancelModel" class="btn-secondary" hidden>Cancel model generation</button></div>
+      <div id="modelFeedback" class="model-feedback operation-panel mode-3d" data-state="idle"><div class="operation-head"><span class="operation-icon" aria-hidden="true"><Box size={17}/></span><div><strong id="modelTitle">3D model</strong><p id="modelStatus" role="status">Choose settings, then update the model.</p></div><span id="modelPercent" class="operation-percent"></span></div><progress id="modelProgress" max="100" hidden aria-label="3D model progress"></progress><div id="modelError" class="error-report" hidden role="alert"><span id="modelErrorAction" class="error-action"></span><details><summary>Technical details</summary><code id="modelErrorTechnical"></code></details></div><details id="modelMetricsPanel" class="source-details" hidden><summary>Model details</summary><p id="modelMetrics" class="status-text"></p></details><button id="retryModel" class="btn-secondary" hidden>Retry model</button></div>
       <div id="terrainSource" class="status-text"></div>
       <p id="previewLoadStatus" class="control-help" role="status" hidden></p>
-      <button id="cancelPreviewLoad" class="btn-secondary" hidden>Use loaded layers &amp; open Export</button>
-      <details class="source-details"><summary>Loading details</summary><p id="loadMetrics" class="status-text">Waiting for area data.</p><span class="status-text">Vector tile sources include OpenFreeMap / OpenMapTiles and VersaTiles / Shortbread. Map data © OpenStreetMap contributors.</span></details>
       <button id="retryMapLayers" class="btn-secondary" type="button" hidden>Retry map layers</button>
-      <details class="source-details"><summary>Data sources & credits</summary><div class="status-text">Data: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener noreferrer">Mapzen terrain source credits</a> · <a href="https://mapterhorn.com/attribution/" target="_blank" rel="noopener noreferrer">Mapterhorn terrain credits</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>. Keep source credits with published exports.</div></details>
-
-
       <div class="step-content active" data-step="2">
         <div id="mapDataNotice" class="notice">
           <span id="mapDataNoticeText">Map data loading...</span>
@@ -242,7 +313,7 @@
         </div>
         <div class="mode-2d">
         <div class="group">
-          <div class="section-heading"><span class="ui-label">Start with a style</span><span class="section-hint">Then make it yours</span></div>
+          <h3 class="inspector-heading">Map style</h3>
           <div class="preset-grid" aria-label="Map styles">
             {#each Object.entries(DESIGN_PRESETS) as [key, preset]}
               <button type="button" class="preset-card" data-preset={key} aria-pressed={key === 'topographic'}>
@@ -283,25 +354,23 @@
         </div>
 
         <div class="group">
-          <div class="ui-label">Map layers</div>
-          <p style="font-size:12px; color:var(--color-text-sec); margin-top:6px; line-height:1.4;">
-            Top of this list = foreground. Move a layer up to bring it forward, or down to send it behind others. Transparent fills let lower layers show through. Shading stays below all layers.
-          </p>
+          <h3 class="inspector-heading">Layers and drawing order</h3>
+          <p class="control-help">Layers at the top draw in front. Elevation shading sits below all layers.</p>
           <div id="layerStack" class="layer-list">
             <div class="layer-item" data-layer="labels" draggable="true">
               <div class="layer-head drag-ready">
                 <div class="layer-info">
-                  <span class="drag-handle" title="Drag to reorder">
+                  <span class="drag-handle" data-tooltip="Drag to change the drawing order.">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h8M8 12h8M8 18h8"/></svg>
                   </span>
                   <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M6 9l6 6 6-6"/></svg>
                   <span>Place Names</span>
                 </div>
                 <div class="layer-actions">
-                  <button class="layer-move" data-move="up" title="Move layer up" aria-label="Move layer up">
+                  <button class="layer-move" data-move="up" data-tooltip="Move the layer forward." aria-label="Move layer up">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6l-6 6h12z"/></svg>
                   </button>
-                  <button class="layer-move" data-move="down" title="Move layer down" aria-label="Move layer down">
+                  <button class="layer-move" data-move="down" data-tooltip="Move the layer behind the next one." aria-label="Move layer down">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18l6-6H6z"/></svg>
                   </button>
                   <button type="button" role="switch" aria-checked="false" aria-label="Place names" class="ios-switch" id="labelToggle"></button>
@@ -331,17 +400,17 @@
             <div class="layer-item" data-layer="buildings" draggable="true" style="margin-top:10px;">
               <div class="layer-head drag-ready">
                 <div class="layer-info">
-                  <span class="drag-handle" title="Drag to reorder">
+                  <span class="drag-handle" data-tooltip="Drag to change the drawing order.">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h8M8 12h8M8 18h8"/></svg>
                   </span>
                   <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M6 9l6 6 6-6"/></svg>
                   <span>Buildings</span>
                 </div>
                 <div class="layer-actions">
-                  <button class="layer-move" data-move="up" title="Move layer up" aria-label="Move layer up">
+                  <button class="layer-move" data-move="up" data-tooltip="Move the layer forward." aria-label="Move layer up">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6l-6 6h12z"/></svg>
                   </button>
-                  <button class="layer-move" data-move="down" title="Move layer down" aria-label="Move layer down">
+                  <button class="layer-move" data-move="down" data-tooltip="Move the layer behind the next one." aria-label="Move layer down">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18l6-6H6z"/></svg>
                   </button>
                   <button type="button" role="switch" aria-checked="false" aria-label="Buildings" class="ios-switch" id="buildingToggle"></button>
@@ -361,17 +430,17 @@
             <div class="layer-item" data-layer="roads" draggable="true" style="margin-top:10px;">
               <div class="layer-head drag-ready">
                 <div class="layer-info">
-                  <span class="drag-handle" title="Drag to reorder">
+                  <span class="drag-handle" data-tooltip="Drag to change the drawing order.">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h8M8 12h8M8 18h8"/></svg>
                   </span>
                   <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M6 9l6 6 6-6"/></svg>
                   <span>Roads</span>
                 </div>
                 <div class="layer-actions">
-                  <button class="layer-move" data-move="up" title="Move layer up" aria-label="Move layer up">
+                  <button class="layer-move" data-move="up" data-tooltip="Move the layer forward." aria-label="Move layer up">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6l-6 6h12z"/></svg>
                   </button>
-                  <button class="layer-move" data-move="down" title="Move layer down" aria-label="Move layer down">
+                  <button class="layer-move" data-move="down" data-tooltip="Move the layer behind the next one." aria-label="Move layer down">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18l6-6H6z"/></svg>
                   </button>
                   <button type="button" role="switch" aria-checked="false" aria-label="Roads" class="ios-switch" id="roadToggle"></button>
@@ -386,17 +455,17 @@
             <div class="layer-item" data-layer="rivers" draggable="true" style="margin-top:10px;">
               <div class="layer-head drag-ready">
                 <div class="layer-info">
-                  <span class="drag-handle" title="Drag to reorder">
+                  <span class="drag-handle" data-tooltip="Drag to change the drawing order.">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h8M8 12h8M8 18h8"/></svg>
                   </span>
                   <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M6 9l6 6 6-6"/></svg>
                   <span>Rivers</span>
                 </div>
                 <div class="layer-actions">
-                  <button class="layer-move" data-move="up" title="Move layer up" aria-label="Move layer up">
+                  <button class="layer-move" data-move="up" data-tooltip="Move the layer forward." aria-label="Move layer up">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6l-6 6h12z"/></svg>
                   </button>
-                  <button class="layer-move" data-move="down" title="Move layer down" aria-label="Move layer down">
+                  <button class="layer-move" data-move="down" data-tooltip="Move the layer behind the next one." aria-label="Move layer down">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18l6-6H6z"/></svg>
                   </button>
                   <button type="button" role="switch" aria-checked="false" aria-label="Rivers" class="ios-switch" id="riverToggle"></button>
@@ -411,17 +480,17 @@
             <div class="layer-item" data-layer="water" draggable="true" style="margin-top:10px;">
               <div class="layer-head drag-ready">
                 <div class="layer-info">
-                  <span class="drag-handle" title="Drag to reorder">
+                  <span class="drag-handle" data-tooltip="Drag to change the drawing order.">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h8M8 12h8M8 18h8"/></svg>
                   </span>
                   <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M6 9l6 6 6-6"/></svg>
                   <span>Water Areas</span>
                 </div>
                 <div class="layer-actions">
-                  <button class="layer-move" data-move="up" title="Move layer up" aria-label="Move layer up">
+                  <button class="layer-move" data-move="up" data-tooltip="Move the layer forward." aria-label="Move layer up">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6l-6 6h12z"/></svg>
                   </button>
-                  <button class="layer-move" data-move="down" title="Move layer down" aria-label="Move layer down">
+                  <button class="layer-move" data-move="down" data-tooltip="Move the layer behind the next one." aria-label="Move layer down">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18l6-6H6z"/></svg>
                   </button>
                   <button type="button" role="switch" aria-checked="false" aria-label="water Area" class="ios-switch" id="waterAreaToggle"></button>
@@ -436,17 +505,17 @@
             <div class="layer-item" data-layer="green" draggable="true" style="margin-top:10px;">
               <div class="layer-head drag-ready">
                 <div class="layer-info">
-                  <span class="drag-handle" title="Drag to reorder">
+                  <span class="drag-handle" data-tooltip="Drag to change the drawing order.">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h8M8 12h8M8 18h8"/></svg>
                   </span>
                   <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M6 9l6 6 6-6"/></svg>
                   <span>Green Areas</span>
                 </div>
                 <div class="layer-actions">
-                  <button class="layer-move" data-move="up" title="Move layer up" aria-label="Move layer up">
+                  <button class="layer-move" data-move="up" data-tooltip="Move the layer forward." aria-label="Move layer up">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6l-6 6h12z"/></svg>
                   </button>
-                  <button class="layer-move" data-move="down" title="Move layer down" aria-label="Move layer down">
+                  <button class="layer-move" data-move="down" data-tooltip="Move the layer behind the next one." aria-label="Move layer down">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18l6-6H6z"/></svg>
                   </button>
                   <button type="button" role="switch" aria-checked="false" aria-label="green Area" class="ios-switch" id="greenAreaToggle"></button>
@@ -460,17 +529,17 @@
             <div class="layer-item open" data-layer="contours" draggable="true" style="margin-top:10px;">
               <div class="layer-head drag-ready">
                 <div class="layer-info">
-                  <span class="drag-handle" title="Drag to reorder">
+                  <span class="drag-handle" data-tooltip="Drag to change the drawing order.">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h8M8 12h8M8 18h8"/></svg>
                   </span>
                   <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M6 9l6 6 6-6"/></svg>
                   <span>Contour Lines</span>
                 </div>
                 <div class="layer-actions">
-                  <button class="layer-move" data-move="up" title="Move layer up" aria-label="Move layer up">
+                  <button class="layer-move" data-move="up" data-tooltip="Move the layer forward." aria-label="Move layer up">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6l-6 6h12z"/></svg>
                   </button>
-                  <button class="layer-move" data-move="down" title="Move layer down" aria-label="Move layer down">
+                  <button class="layer-move" data-move="down" data-tooltip="Move the layer behind the next one." aria-label="Move layer down">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18l6-6H6z"/></svg>
                   </button>
                   <button type="button" role="switch" aria-checked="true" aria-label="Contours" class="ios-switch on" id="contourToggle"></button>
@@ -487,8 +556,8 @@
             </div>
           </div>
         </div>
-        <div class="group">
-          <div class="ui-label">Hypsometric Fill (PNG)</div>
+        <details class="model-advanced">
+          <summary>Elevation shading for PNG</summary>
           <div class="layer-item" style="padding: 12px 14px; display:flex; flex-direction:column; gap:10px;">
             <div class="toggle-row">
               <span style="font-weight:600; font-size:14px;">Layered Height Bands</span>
@@ -534,31 +603,72 @@
               <div class="info-pill" id="pngRangeInfo" style="margin-top:10px;">Range: --</div>
             </div>
           </div>
-        </div>
+        </details>
         </div>
         <div class="mode-3d">
-          <div class="section-heading"><span class="ui-label">Choose a model preset</span><span class="section-hint">Then adjust the layers</span></div>
-          <div class="model-preset-grid">{#each Object.entries(MODEL_PRESETS) as [key,preset]}<button class="preset-card" data-model-preset={key} aria-pressed={key==='landscape'}><strong>{preset.name}</strong><small>{preset.description}</small></button>{/each}</div>
-          <div class="group input-grid">
-            <div><label class="ui-label" for="model-width">Print width (mm)</label><input id="model-width" type="number" min="50" max="300" value="200"></div>
-            <div><label class="ui-label" for="model-resolution">Mesh quality</label><select id="model-resolution"><option value="40">Draft · 40</option><option value="100">Balanced · 100</option><option value="160">Fine · 160</option><option value="240">Ultra · 240</option><option value="600">Print detail · 0.5 mm target</option></select></div>
-          </div>
-          <div class="group"><span class="ui-label">Physical layers</span><div class="model-layer-grid">
-            {#each [['terrain','Terrain relief'],['buildings','Raised buildings'],['roads','Streets'],['water','Water areas'],['green','Green areas'],['rivers','Rivers']] as [key,label]}<label class="check-row"><input id={'model-'+key} type="checkbox">{label}</label>{/each}
-          </div><p class="control-help">Turning terrain off creates a flat base. Streets and area layers are raised, terrain-following geometry—not just preview colors.</p></div>
+          <section class="inspector-section" aria-labelledby="modelSetupHeading">
+            <h3 id="modelSetupHeading" class="inspector-heading">Model setup</h3>
+            <div class="model-preset-grid">{#each Object.entries(MODEL_PRESETS) as [key,preset]}<button class="preset-card" data-model-preset={key} aria-pressed={key==='landscape'}><strong>{preset.name}</strong><small>{preset.description}</small></button>{/each}</div>
+            <div class="input-grid">
+              <div><label class="ui-label" for="model-width">Print width (mm)</label><input id="model-width" type="number" min="50" max="300" value="200" data-tooltip="Scales the whole model while keeping its proportions."></div>
+              <div><label class="ui-label" for="model-resolution">Mesh quality</label><select id="model-resolution" data-tooltip="Finer meshes take longer to prepare. Print detail targets 0.5 mm spacing."><option value="40">Draft · 40</option><option value="100">Balanced · 100</option><option value="160">Fine · 160</option><option value="240">Ultra · 240</option><option value="600">Print detail</option></select></div>
+            </div>
+          </section>
+          <section class="inspector-section" aria-labelledby="modelLayersHeading">
+            <h3 id="modelLayersHeading" class="inspector-heading">Map layers</h3>
+            <div class="model-layer-grid">
+              {#each Object.entries(MODEL_LAYERS) as [key,layer]}<label class="check-row"><input id={'model-'+key} type="checkbox">{layer.label}</label>{/each}
+            </div><p class="control-help">Turn terrain relief off for a flat base.</p>
+            <details class="model-advanced model-adjustments"><summary>Layer adjustments</summary>
+              <label class="ui-label" for="model-adjustment-layer">Layer to adjust</label>
+              <select id="model-adjustment-layer">
+                {#each Object.entries(MODEL_LAYERS) as [key,layer]}<option value={key}>{key==='terrain'?'Terrain / base':layer.label}</option>{/each}
+              </select>
+              <div class="model-color-control">
+                <label class="ui-label" for="model-layer-color">Layer color</label>
+                <input id="model-layer-color" type="color" value={MODEL_LAYERS.terrain.color} aria-describedby="model-layer-color-help" data-tooltip="Matching colors share a filament slot in 3MF.">
+              </div>
+              <p id="model-layer-color-help" class="control-help">Used in the 3D preview and 3MF export.</p>
+              {#each Object.entries(MODEL_LAYERS) as [layerKey,layer]}
+                <div data-model-adjustment={layerKey} hidden={layerKey!=='terrain'}>
+                  {#each layer.controls as [key,label,min,max]}
+                    <div class="model-scale-control">
+                      <label class="ui-label" for={'model-'+key}>{label}</label>
+                      <output id={'model-'+key+'-value'} for={'model-'+key}>100%</output>
+                      <input id={'model-'+key} type="range" data-unit="%" {min} {max} step="5" value="100" aria-valuetext="100%">
+                    </div>
+                  {/each}
+                  <p class="control-help">{layer.help}</p>
+                </div>
+              {/each}
+            </details>
+          </section>
           <details class="model-advanced"><summary>Advanced model settings</summary>
-            {#each [['base','Base thickness (mm)',1,10,.5,2],['relief','Terrain vertical scale (%)',10,500,10,100],['buildingScale','Building height multiplier',.1,10,.1,1],['roadWidth','Street width (mm)',.2,3,.1,.7],['roadRise','Street rise (mm)',.1,2,.1,.5],['areaRise','Area / river rise (mm)',.1,2,.1,.3]] as [key,label,min,max,step,value]}<div class="cust-row"><label class="ui-label" for={'model-'+key}>{label}</label><input id={'model-'+key} type="range" {min} {max} {step} {value}><output id={'model-'+key+'-value'}>{key==='relief'?`${value}%`:value}</output></div>{/each}
+            <div class="model-scale-control"><label class="ui-label" for="model-base">Base thickness</label><output id="model-base-value" for="model-base">2 mm</output><input id="model-base" type="range" min="1" max="10" step="0.5" value="2" data-unit=" mm"></div>
             <label class="ui-label" for="model-fallbackHeight">Missing building height (metres)</label><input id="model-fallbackHeight" type="number" min="1" max="100" value="9">
             <label class="ui-label" for="model-minBuildingArea">Minimum building footprint (mm²)</label><input id="model-minBuildingArea" type="number" min="0" max="20" step="0.01" value="0.8">
-            <p class="control-help">At 100%, terrain height uses the same physical scale as map width. Use 10–90% to flatten relief or 110–500% to exaggerate it. Building heights use available map data or the fallback above. Flat roofs are measured from the lowest ground along the footprint. A small scaled height may be shallower than one print layer.</p>
           </details>
-          <button id="updateModel" class="btn-secondary">Update quick preview</button>
-          <button id="prepareModel" class="btn-main">Prepare printable model</button>
-          <p class="control-help">Open Export to choose a format and download. To inspect the printable mesh first, use Prepare printable model.</p>
+          <div class="model-actions">
+            <button id="updateModel" class="btn-secondary" data-tooltip="Refresh the interactive view with your current settings.">Update quick preview</button>
+            <button id="prepareModel" class="btn-main" data-tooltip="Build the solid now so it is ready to download in Export.">Prepare printable model</button>
+          </div>
+
         </div>
       </div>
 
 
+      <details class="source-details"><summary>Loading details</summary><p id="loadMetrics" class="status-text">Waiting for area data.</p><span class="status-text">Vector tile sources include OpenFreeMap / OpenMapTiles and VersaTiles / Shortbread. Map data © OpenStreetMap contributors.</span></details>
+      <details class="source-details"><summary>Data sources & credits</summary><div class="status-text">Data: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener noreferrer">Mapzen terrain source credits</a> · <a href="https://mapterhorn.com/attribution/" target="_blank" rel="noopener noreferrer">Mapterhorn terrain credits</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>. Keep source credits with published exports.</div></details>
+
+
+      </div>
+      <div class="preview-next">
+        <button id="closePreview" class="btn-secondary" type="button"><ArrowLeft size={16} aria-hidden="true" /> Area</button>
+        <button id="backToStyle" class="btn-secondary" type="button" hidden><ArrowLeft size={16} aria-hidden="true" /> Back to preview</button>
+        <button id="toExport" class="btn-main" type="button">Continue to export <ArrowRight size={17} aria-hidden="true" /></button>
+      </div>
     </div>
   </div>
-</div>
+</section>
+
+<div id="control-tooltip" class="control-tooltip" role="tooltip" hidden></div>

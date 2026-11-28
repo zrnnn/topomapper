@@ -1,17 +1,21 @@
 import {create3mf} from './three-mf.js';
+import {repairMeshSeams} from './mesh-seams.js';
 
 export async function exportModel(model,format) {
   if(model.previewOnly)throw new Error('Prepare the printable model before exporting. Quick previews are not printable solids.');
   if(format==='3mf')return {blob:await create3mf(model.parts,model.credits),name:'Topomapper.3mf'};
-  const mesh=model.mesh;
+  let mesh=model.mesh;
   if(!mesh?.t.length)throw new Error('Build the 3D preview before exporting.');
   if(format==='obj') {
-    const text='# Topomapper · millimetres · fused geometry\n'+mesh.v.map(v=>'v '+v.join(' ')).join('\n')+'\n'+mesh.t.map(t=>'f '+t.map(i=>i+1).join(' ')).join('\n')+'\n';
+    const credits=model.credits?'# '+model.credits.replace(/[\r\n]/g,' ')+'\n':'';
+    const text='# Topomapper · millimetres · fused geometry\n'+credits+mesh.v.map(v=>'v '+v.join(' ')).join('\n')+'\n'+mesh.t.map(t=>'f '+t.map(i=>i+1).join(' ')).join('\n')+'\n';
     return {blob:new Blob([text],{type:'text/plain'}),name:'Topomapper.obj'};
   }
   if(format!=='stl')throw new Error('Unsupported 3D format.');
+  mesh=repairMeshSeams(mesh,{stl:true});
   const buffer=new ArrayBuffer(84+50*mesh.t.length),view=new DataView(buffer);
-  new Uint8Array(buffer,0,80).set(new TextEncoder().encode('Topomapper fused model - millimetres'));
+  const header='Topomapper fused model - millimetres'+(model.landmarkCount?' | 3D Model Repository https://3dmr.eu':'');
+  new Uint8Array(buffer,0,80).set(new TextEncoder().encode(header));
   // Binary STL stores float32 coordinates and has no vertex indices.
   // A thin Boolean seam can collapse to a repeated vertex at this precision.
   const points = mesh.v.map(vertex => vertex.map(Math.fround));
@@ -26,5 +30,6 @@ export async function exportModel(model,format) {
     for(const n of normal.map(n=>n/length).concat(a,b,c)) {view.setFloat32(offset,n,true);offset+=4;}
   }
   view.setUint32(80,count,true);
-  return {blob:new Blob([new Uint8Array(buffer,0,84+50*count)],{type:'application/sla'}),name:'Topomapper.stl'};
+  const warning=mesh.precisionWarning?'Some STL edges meet at the same coordinates. Check for a repair notice in your slicer or download 3MF.':'';
+  return {blob:new Blob([new Uint8Array(buffer,0,84+50*count)],{type:'application/sla'}),name:'Topomapper.stl',warning};
 }

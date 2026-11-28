@@ -24,7 +24,7 @@ test('Worker completion, cancellation and startup failures release resources', a
     assert.equal(instance,reused);
     controller.abort(); await assert.rejects(pending,{name:'AbortError'});assert.ok(instance.terminated);
     await assert.rejects(runWorker('terrain',{}, {signal:controller.signal}),{name:'AbortError'});
-    const failed=runWorker('mesh',{});instance.onerror();await assert.rejects(failed,/Background processing failed/);assert.ok(instance.terminated);
+    const failed=runWorker('mesh',{});instance.onerror({message:'Module import returned HTTP 404'});await assert.rejects(failed,/Background processing worker failed: Module import returned HTTP 404/);assert.ok(instance.terminated);
     FakeWorker.prototype.postMessage=()=>{throw new Error('Cannot clone');};
     await assert.rejects(runWorker('mesh',{}),/Cannot clone/);assert.ok(instance.terminated);
   } finally { disposeWorkers();if(original===undefined) delete globalThis.Worker;else globalThis.Worker=original; }
