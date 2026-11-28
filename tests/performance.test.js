@@ -33,10 +33,11 @@ test('Stage failures preserve earlier bounded data; a retry reuses completed geo
     if(query.includes('"waterway"~"river|stream|canal"'))throw new Error('HTTP 429 rate limit exceeded');
     return {elements:[]};
   };
-  const a=await loadMapLayers(state,{request,endpoints:['https://cache-test.invalid']});
+  const options={request,endpoints:['https://cache-test.invalid'],cityLoader:async()=>{throw Error('Vector provider offline');}};
+  const a=await loadMapLayers(state,options);
   assert.deepEqual(a.status.completed,['water','green','labels','roads']);assert.match(a.status.error,/429/);
   calls.length=0;
-  const b=await loadMapLayers({...state,wMm:250},{request,endpoints:['https://cache-test.invalid']});
+  const b=await loadMapLayers({...state,wMm:250},options);
   assert.equal(calls.length,1);assert.deepEqual(b.status.completed,['water','green','labels','roads']);
 });
 test('An oversized later layer never escapes into the published map',async()=>{
@@ -179,7 +180,7 @@ test('Tile outage followed by complete Overpass recovery clears the missing-laye
 test('Timeout and gateway failures on water keep green geometry and place names; retry fetches only water',async()=>{
   const frame={...state,loadLayers:{water:true,green:true,labels:true,rivers:false,roads:false,buildings:false}};
   const queries=[];
-  const options={endpoints:['https://layer-retry.fixture'],request:async q=>{
+  const options={endpoints:['https://layer-retry.fixture'],cityLoader:async()=>{throw Error('Vector provider offline');},request:async q=>{
     queries.push(q);
     if(q.includes('coastline') && queries.length===1)throw Error('provider: request timed out · mirror: HTTP 502 · last: HTTP 504');
     if(q.includes('node['))return {elements:[{type:'node',id:1,lat:47.04,lon:11.01,tags:{place:'town',name:'Town'}}]};
@@ -200,7 +201,7 @@ test('Timeout and gateway failures on water keep green geometry and place names;
 });
 
 test('A dense neighborhood splits immediately after an oversized response without repeating the whole query',async()=>{
-  const frame={...state,loadLayers:{water:true,green:false,labels:false,rivers:false,roads:false,buildings:false},
+  const frame={...state,rawMapDetail:true,loadLayers:{water:true,green:false,labels:false,rivers:false,roads:false,buildings:false},
     renderBbox:{sw:{lat:47,lng:11},ne:{lat:47.001,lng:11.001}}};
   const queries=[];
   const result=await loadMapLayers(frame,{endpoints:['https://small-size.fixture'],request:async query=>{
@@ -268,7 +269,7 @@ test('An interrupted road never connects across missing coordinates; other featu
 test('A valid empty response replaces a damaged cached query and can be reused offline',async()=>{
   const {cacheBytes}=await import('../src/lib/data-cache.js');
   const {buildOverpassQuery}=await import('../src/lib/map-parser.js');
-  const frame={...state,loadLayers:{water:false,green:false,labels:true,rivers:false,roads:false,buildings:false}};
+  const frame={...state,rawMapDetail:true,loadLayers:{water:false,green:false,labels:true,rivers:false,roads:false,buildings:false}};
   const endpoints=['https://cache-repair.fixture'];
   const query=buildOverpassQuery(frame,'47,11,47.1,11.1',0,'labels');
   const key='osm-v2:'+JSON.stringify(endpoints)+':'+query;
