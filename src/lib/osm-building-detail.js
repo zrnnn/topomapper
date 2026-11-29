@@ -49,8 +49,8 @@ export async function loadExactCityBuildings(state,buildings,{lookup,loadTiles=l
   // Retain printable footprints even if the OSM lookup is capped or the tile
   // has no original ID. These tiles are already in memory for the ID check.
   const vectors=limitCityFootprints(prepareBuildingLod(tiles.data.buildings.filter(b=>!b.hide3d),{
-    minArea:state.mapFeatures.buildings.minArea,minDimension:MIN_PRINT_WIDTH_MM,tolerance:.04,maxBuildings:900,spread:state
-  }).buildings,9000,900,state);
+    minArea:state.mapFeatures.buildings.minArea,minDimension:MIN_PRINT_WIDTH_MM,tolerance:.04,maxBuildings:Infinity,spread:state
+  }).buildings,90000,Infinity,state);
   const missed=new Set(tiles.coverage?.missing);
   const surveyedTiles=targetTiles.filter((_,i)=>!missed.has(i) && i<(tiles.coverage?.next??targetTiles.length));
   if(!verify)return {footprints:[],vectors,source:tiles.source,surveyedTiles};

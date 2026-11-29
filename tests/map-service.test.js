@@ -179,3 +179,49 @@ test('A silent mirror and a failed gateway do not turn one stalled geographic re
     fetchImpl:async()=>Response.json({remark:'query timed out',elements:[]})}),
     error=>error.code==='timeout'&&error.splitRecommended===true);
 });
+
+test('Priority buildings wait through a long Retry-After and a second outage',async t=>{
+  const now=1800000000000;
+  t.mock.timers.enable({apis:['Date','setTimeout'],now});
+  const waits=[Promise.withResolvers(),Promise.withResolvers()],calls=[];
+  let next=0;
+  const job=requestMapData('buildings',{endpoints:['https://long-retry.fixture'],retryTransient:true,retryDeadline:now+55000,
+    progress:message=>{if(message.startsWith('Waiting'))waits[next++].resolve();},
+    fetchImpl:async()=>{
+      calls.push(Date.now());
+      if(calls.length===1)return new Response(null,{status:429,headers:{'Retry-After':new Date(now+40000).toUTCString()}});
+      if(calls.length===2)throw new TypeError('Disconnected');
+      return Response.json({elements:[]});
+    }});
+  await waits[0].promise;
+  t.mock.timers.tick(39999);
+  assert.equal(calls.length,1);
+  t.mock.timers.tick(21);
+  await waits[1].promise;
+  t.mock.timers.tick(3000);
+  assert.deepEqual((await job).elements,[]);
+  assert.deepEqual(calls,[now,now+40020,now+43020]);
+});
+
+test('A cooldown beyond the deadline finishes immediately and cancellation interrupts an eligible wait',async()=>{
+  let calls=0;
+  const opts={retryTransient:true,retryDeadline:Date.now()+60000,fetchImpl:async()=>{
+    calls++;return new Response(null,{status:503,headers:{'Retry-After':'90'}});
+  }};
+  await assert.rejects(requestMapData('one',{...opts,endpoints:['https://busy-long.fixture']}),/503/);
+  const wait=Promise.withResolvers(),controller=new AbortController();
+  const job=requestMapData('two',{...opts,endpoints:['https://busy-cancel.fixture'],signal:controller.signal,
+    progress:message=>{if(message.startsWith('Waiting'))wait.resolve();},fetchImpl:async()=>{calls++;throw new TypeError('Offline');}});
+  await wait.promise;
+  controller.abort();
+  await assert.rejects(job,{name:'AbortError'});
+  assert.equal(calls,2);
+});
+
+test('The absolute retry deadline covers in-flight transfers even without a parent signal',async()=>{
+  let calls=0;
+  await assert.rejects(requestMapData('one',{endpoints:['https://deadline.fixture'],retryTransient:true,retryDeadline:Date.now()+25,
+    fetchImpl:async(_,{signal})=>{calls++;return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));}
+  }),{name:'TimeoutError'});
+  assert.equal(calls,1);
+});

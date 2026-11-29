@@ -2,7 +2,7 @@
 // Detailed buildings can block a proposal; only generalized blocks can grow.
 import polygonClipping from 'polygon-clipping';
 import {ringBounds} from './geometry.js';
-import {rectangleProbe} from './footprint-mask.js';
+import {onMappedFootprint,rectangleProbe} from './footprint-mask.js';
 import {boxRing} from './building-shapes.js';
 import {footprintArea} from './buildings.js';
 
@@ -68,6 +68,49 @@ function connection(host,x,y,half,reach){
     best={host,dist,ring:[...points,points[0]]};
   }
   return best;
+}
+
+// When an individual shed is too narrow, a short printable extension can
+// represent it on an adjacent ordinary roof. Keep the host's original facade
+// as the reference so subsequent sheds cannot grow a chain across open land.
+export function attachSmallRoofs(hosts,small,{minWidth,allowed,pointBudget}){
+  const index=neighborhoodIndex(2);
+  const all=hosts.map(source=>({source,record:source}));
+  for(const host of all)index.update(host);
+  let joined=0,covered=0,extraPoints=0;
+  for(const b of small){
+    if(b.landmarkModel||b.landmark||b.part||b.height?.metres>=45)continue;
+    const ring=b.polygons[0][0],box=ringBounds(ring);
+    const x=(box.minX+box.maxX)/2,y=(box.minY+box.maxY)/2;
+    if(!onMappedFootprint(b.polygons,x,y))continue;
+    const reach=minWidth,half=minWidth/2;
+    const nearby=[...index.near({minX:x-reach,minY:y-reach,maxX:x+reach,maxY:y+reach})];
+    if(nearby.some(h=>onMappedFootprint(h.record.polygons,x,y)&&ring.slice(0,-1).every(p=>onMappedFootprint(h.record.polygons,...p)))){
+      covered++;continue;
+    }
+    if(Math.max(box.maxX-box.minX,box.maxY-box.minY)>2*minWidth)continue;
+    const candidates=[];
+    for(const host of nearby){
+      const r=host.source;
+      if(r.landmarkModel||r.landmark||r.part||r.height?.metres>=45||r.polygons.length!==1||r.polygons[0].length!==1)continue;
+      const link=connection({record:r},x,y,half,reach);
+      if(link)candidates.push({host,dist:link.dist,ring:link.ring});
+    }
+    for(const link of candidates.sort((a,b)=>a.dist-b.dist)){
+      const host=link.host,probe=rectangleProbe(link.ring);
+      if(!allowed({polygons:[[link.ring]]},host.source)||
+        [...index.near(ringBounds(link.ring))].some(h=>h!==host&&h.record!==h.source&&probe(h.record.polygons)))continue;
+      let merged;
+      try{merged=polygonClipping.union(host.record.polygons,[[link.ring]]);}catch{continue;}
+      if(merged.length!==1||merged[0].length!==1)continue;
+      const delta=merged[0][0].length-host.record.polygons[0][0].length;
+      const area=footprintArea(merged[0]),growth=area-host.record.footprint;
+      if(growth<=1e-6||growth>Math.max(1.8*b.footprint,1.25*minWidth*minWidth)||extraPoints+delta>pointBudget)continue;
+      host.record={...host.record,polygons:merged,footprint:area};
+      index.update(host);joined++;extraPoints+=delta;break;
+    }
+  }
+  return {buildings:all.map(h=>h.record),joined,covered,extraPoints};
 }
 
 export function completeNeighborhoods(state,layout,options){

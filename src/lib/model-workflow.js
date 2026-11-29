@@ -113,7 +113,9 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
       const cacheKey=JSON.stringify([state.terrainVersion,state.osmDataVersion,settings]);
       const workerState={wMm:state.wMm,hMm:state.hMm,shape:state.shape,terrainData:state.terrainData,
         renderBbox:state.renderBbox,mapSource:state.osmStatus.source,
-        osmData:filterSelectedLayers(state.osmData||{}, {loadLayers:{...settings,labels:false}})};
+        // Building groups need the mapped corridors even when their colored
+        // layers are hidden. The model still emits only the selected layers.
+        osmData:filterSelectedLayers(state.osmData||{}, {loadLayers:settings.buildings?{buildings:true,labels:false}:{...settings,labels:false}})};
       const next=!quick&&prepared?.key===cacheKey?prepared.model:await runWorker(quick?'model-preview':'model',
         {state:workerState,settings,display},{signal:controller.signal,timeoutMs:Math.max(1,deadline-Date.now()),progress:p=>status(p.detail,p.percent,quick,p.title,p.etaSeconds)});
       if(disposed||generation!==revision)return;
@@ -136,17 +138,20 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
         incomplete.length?'Partial map coverage. The model includes the available geometry.':'',
         missing.length?'No printable features for: '+missing.join(', '):'',
         next.buildingStats?.urbanBlocks?`${next.buildingStats.urbanBlocks.toLocaleString()} estimated blocks in mapped built-up areas`:'',
-        omitted?`${omitted.toLocaleString()} small/dense buildings omitted at ${settings.minBuildingArea} mm² minimum`:'',
+        next.buildingStats?.printBlocks?`${next.buildingStats.groupedFootprints.toLocaleString()} small footprints combined into ${next.buildingStats.printBlocks.toLocaleString()} blocks at this print size`:'',
+        next.buildingStats?.joinedFootprints?`${next.buildingStats.joinedFootprints.toLocaleString()} small footprints joined a neighboring roof`:'',
+        next.buildingStats?.coveredFootprints?`${next.buildingStats.coveredFootprints.toLocaleString()} small footprints already inside a modeled roof`:'',
+        omitted?`${omitted.toLocaleString()} footprints too small to print or group at this size`:'',
         repaired?`${repaired.toLocaleString()} building footprint${repaired===1?' was':'s were'} repaired`:'',
         geometryNotice,
-        next.landmarkFallbacks?`${next.landmarkFallbacks} linked landmark models needed footprint geometry at this print size.`:'',
+        next.landmarkFallbacks?`${next.landmarkFallbacks} landmark models used footprint geometry at this print size.`:'',
         next.precisionWarning?'Some seams are at the file format’s precision limit. Inspect the downloaded mesh in your slicer.':'',
         streetsNotice?`${streetsNotice} Increase street width in Layer adjustments or use a larger print size to include more.`:''
       ].filter(Boolean);
       const reliefLabel=next.reliefHeight>0?`${next.meshSpacing.toFixed(2)} mm ${quick?'preview':'export'} grid spacing · ${settings.relief}% relief (${next.reliefHeight.toFixed(2)} mm elevation range)`:'flat base';
       const direct=next.directBuildings?` · ${next.directBuildings.toLocaleString()} direct OpenStreetMap ${next.directBuildings===1?'building':'buildings'}`:'';
       setState(notices.length?'warning':'success',quick?(displayNotice?'3D view unavailable':'Quick preview ready'):notices.length?'Model ready with notices':'Printable model ready',`${next.width.toFixed(1)} × ${next.height.toFixed(1)} mm · ${reliefLabel} · ${next.triangles.toLocaleString()} triangles · ${quick?'display surfaces · open Export to download':'validated fused solid'}. ${Object.entries(next.counts).filter(([key])=>settings[key]).map(([key,n])=>`${n} ${key}`).join(' · ')}${direct}${notices.length?'. '+notices.join('. '):''}`,
-        null,null,displayNotice||`${next.width.toFixed(0)} × ${next.height.toFixed(0)} mm${settings.buildings?` · ${next.counts.buildings.toLocaleString()} buildings`:''}${next.landmarkCount?` · ${next.landmarkCount} linked landmark ${next.landmarkCount===1?'model':'models'}`:''}${geometryNotice?`. ${geometryNotice}`:''}${streetsNotice?`. ${streetsNotice}`:''}`);
+        null,null,displayNotice||`${next.width.toFixed(0)} × ${next.height.toFixed(0)} mm${settings.buildings?` · ${next.counts.buildings.toLocaleString()} buildings`:''}${next.landmarkCount?` · ${next.landmarkCount} landmark ${next.landmarkCount===1?'model':'models'}`:''}${geometryNotice?`. ${geometryNotice}`:''}${streetsNotice?`. ${streetsNotice}`:''}`);
       $('exportModel').disabled=quick;
       return model;
     } catch(error) {if(generation===revision){const report=describeError(error,'model');setState(report.kind==='cancelled'?'idle':'error',report.title,report.message);$('modelError').hidden=report.kind==='cancelled';$('modelErrorAction').textContent=report.action;$('modelErrorTechnical').textContent=report.technical;$('retryModel').hidden=report.kind==='cancelled';$('retryModel').onclick=()=>build(quick);}}

@@ -668,7 +668,7 @@
             <div class="model-scale-control"><label class="ui-label" for="model-base">Base thickness</label><output id="model-base-value" for="model-base">2 mm</output><input id="model-base" type="range" min="1" max="10" step="0.5" value="2" data-unit=" mm"></div>
             <label class="ui-label" for="model-fallbackHeight">Typical building height (metres)</label><input id="model-fallbackHeight" type="number" min="1" max="100" value="9" aria-describedby="estimated-height-help">
             <p id="estimated-height-help" class="control-help">When height data is missing, estimates range from 50% to 150% of this value. City maps use a minimum printable height.</p>
-            <label class="ui-label" for="model-minBuildingArea">Minimum building footprint (mm²)</label><input id="model-minBuildingArea" type="number" min="0" max="20" step="0.01" value="0.8">
+            <label class="ui-label" for="model-minBuildingArea">Minimum building footprint (mm²)</label><input id="model-minBuildingArea" type="number" min="0" max="20" step="0.01" value="0.16">
           </details>
           <div class="model-actions">
             <button id="updateModel" class="btn-secondary" data-tooltip="Refresh the interactive view with your current settings.">Update quick preview</button>

@@ -14,7 +14,8 @@ export async function exportModel(model,format) {
   if(format!=='stl')throw new Error('Unsupported 3D format.');
   mesh=repairMeshSeams(mesh,{stl:true});
   const buffer=new ArrayBuffer(84+50*mesh.t.length),view=new DataView(buffer);
-  const header='Topomapper fused model - millimetres'+(model.landmarkCount?' | 3D Model Repository https://3dmr.eu':'');
+  const header=[model.landmarkCount?'Topomapper mm':'Topomapper fused model - millimetres',...(model.landmarkCount&&model.credits.includes('Codriver')?['Codriver CC BY 4.0 3d-assets.codriver.io']:[]),
+    ...(model.landmarkCount&&model.credits.includes('3dmr.eu')?['3dmr.eu']:[])].join(' | ');
   new Uint8Array(buffer,0,80).set(new TextEncoder().encode(header));
   // Binary STL stores float32 coordinates and has no vertex indices.
   // A thin Boolean seam can collapse to a repeated vertex at this precision.

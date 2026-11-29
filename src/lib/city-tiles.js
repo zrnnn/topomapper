@@ -201,7 +201,7 @@ export async function loadCityTiles(state,{
   const tiles=new Array(indices.length);
   const positions=indices.map(i=>plan.tiles[i]);
   const pointsPerTile=Math.floor(MAP_DETAIL_MULTIPLIER*Math.max(1200,140000/plan.tiles.length));
-  const countPerTile=cityBuildings?Math.ceil(MAP_DETAIL_MULTIPLIER*Math.max(64,7500/plan.tiles.length)):2500;
+  const countPerTile=state.outputMode==='3d'?Infinity:cityBuildings?Math.ceil(MAP_DETAIL_MULTIPLIER*Math.max(64,7500/plan.tiles.length)):2500;
   function update(detail){
     onTileProgress({done:initialDone+(retrying?settled:done),total:retrying?positions.length:plan.tiles.length,
       elapsedMs:elapsed+performance.now()-started});
@@ -315,7 +315,7 @@ export async function loadCityTiles(state,{
     protectedParks.push(...item.protectedParks);
   }
   data.waterAreas=stitchTileWater(data.waterAreas);
-  data.buildings=limitCityFootprints(tiles.flatMap(item=>item.buildings),60000*MAP_DETAIL_MULTIPLIER,2500,cityBuildings&&state.outputMode==='3d'?state:null);
+  data.buildings=limitCityFootprints(tiles.flatMap(item=>item.buildings),60000*MAP_DETAIL_MULTIPLIER,state.outputMode==='3d'?Infinity:2500,cityBuildings&&state.outputMode==='3d'?state:null);
   return {data,buildingLocations:bins.values(),urbanAreas,protectedParks,coverage,omittedPolygons,tiles:done,zoom:plan.z,blocksOnly,issues:[...failures].slice(0,3),
     source:([...used].join(' + ')||primary.name)+(blocksOnly?' · mapped urban areas':cityBuildings?' · city footprint tiles':neighborhood?' · detailed vector tiles':'')};
 }
@@ -445,7 +445,7 @@ export function decodeCityTile(bytes,{x,y,z},state,{neighborhood=false,cityBuild
   }
   if(neighborhood||cityBuildings){
     if(groups)data.buildings=data.buildings.concat(groups.buildings());
-    const prepared=prepareBuildingLod(data.buildings,{minArea,minDimension:MIN_DETAIL_MM,tolerance:detail.tolerance,maxBuildings:4000}).buildings;
+    const prepared=prepareBuildingLod(data.buildings,{minArea,minDimension:MIN_DETAIL_MM,tolerance:detail.tolerance,maxBuildings:state.outputMode==='3d'?Infinity:4000}).buildings;
     data.buildings=groupSmall?aggregateBuildingBlocks(prepared,detail).filter(b=>b.footprint>=minArea):prepared;
   }
   return {data,buildingLocations:bins?.values()??[],urbanAreas,protectedParks,vertices,omittedPolygons};

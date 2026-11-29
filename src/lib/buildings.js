@@ -1,4 +1,5 @@
 import {footprintBounds,footprintIndex} from './footprint-index.js';
+import {facadeFrame} from './building-shapes.js';
 import polygonClipping from 'polygon-clipping';
 import {simplifyPolyline,ringBounds} from './geometry.js';
 
@@ -49,7 +50,22 @@ const compareBuildings=(a,b)=>buildingRank(b)-buildingRank(a) || b.footprint-a.f
 
 const buildingPointCount=building=>building.polygons.reduce((sum,p)=>sum+p.reduce((n,r)=>n+r.length,0),0);
 
-export function prepareBuildingLod(buildings,{minArea=.5,minDimension=0,tolerance=.06,maxBuildings=2500,spread,prominent=false}={}) {
+const facadeWidths=new WeakMap();
+function facadeWidth(ring){
+  let width=facadeWidths.get(ring);
+  if(width===undefined){
+    const b=ringBounds(ring.map(facadeFrame(ring).local));
+    width=Math.min(b.maxX-b.minX,b.maxY-b.minY);
+    facadeWidths.set(ring,width);
+  }
+  return width;
+}
+export function fitsPrint(building,minArea,minWidth){
+  return building.landmarkModel||building.polygons.some(p=>p[0]?.length>=4&&
+    footprintArea(p)+1e-8>=minArea&&facadeWidth(p[0])+1e-8>=minWidth);
+}
+
+export function prepareBuildingLod(buildings,{minArea=.5,minDimension=0,tolerance=.06,maxBuildings=2500,spread,prominent=false,oriented=false}={}) {
   const original=(buildings||[]).length, originalPoints=(buildings||[]).reduce((sum,b)=>sum+buildingPointCount(b),0);
   const candidates=(buildings||[]).flatMap(building=>{
     let source=building.polygons;
@@ -65,10 +81,11 @@ export function prepareBuildingLod(buildings,{minArea=.5,minDimension=0,toleranc
     }
     const polygons=source.filter(polygon=>{
       const ring=polygon[0]||[];
-      if(ring.length<4 || (!building.landmarkModel && footprintArea(polygon)<minArea))return false;
-      if(!minDimension)return true;
+      if(ring.length<4 || (!building.landmarkModel && footprintArea(polygon)+1e-8<minArea))return false;
+      if(!minDimension||building.landmarkModel)return true;
+      if(oriented)return facadeWidth(ring)+1e-8>=minDimension;
       const {minX,minY,maxX,maxY}=ringBounds(ring);
-      return maxX-minX>=minDimension && maxY-minY>=minDimension;
+      return Math.min(maxX-minX,maxY-minY)+1e-8>=minDimension;
     });
     const footprint=polygons.reduce((sum,polygon)=>sum+footprintArea(polygon),0);
     return polygons.length?[{...building,polygons,footprint}]:[];
@@ -83,14 +100,14 @@ export function prepareBuildingLod(buildings,{minArea=.5,minDimension=0,toleranc
   return {buildings:limited,stats:{original,shown:limited.length,omitted:original-limited.length,originalPoints,points,simplified:Math.max(0,originalPoints-points)}};
 }
 
-// Keep linked models and direct OSM records first. Where ordinary vector
-// buildings compete for the last slots, visit occupied districts in rounds.
-// Within each district the existing height and footprint ranking still applies.
+// Reserve the skyline and landmarks. Visit occupied districts in rounds for
+// ordinary originals, then for vectors. Keep the ranking within each district.
 function distributedBuildings(sorted,{wMm,hMm}){
-  const primary=[],districts=new Map(),estimates=[];
+  const primary=[],originals=new Map(),vectors=new Map(),estimates=[];
   for(const b of sorted){
     if(b.detailSource==='urban'){estimates.push(b);continue;}
-    if(b.landmarkModel||b.detailSource==='osm'||b.landmark||buildingRank(b)>=3){primary.push(b);continue;}
+    if(b.landmarkModel||b.landmark||buildingRank(b)>3){primary.push(b);continue;}
+    const districts=b.detailSource==='osm'?originals:vectors;
     const box=footprintBounds(b);
     const col=Math.max(0,Math.min(11,Math.floor(6*(box.minX+box.maxX)/wMm)));
     const row=Math.max(0,Math.min(11,Math.floor(6*(box.minY+box.maxY)/hMm)));
@@ -98,14 +115,16 @@ function distributedBuildings(sorted,{wMm,hMm}){
     if(!districts.has(key))districts.set(key,[]);
     districts.get(key).push(b);
   }
-  let active=[...districts.values()];
-  for(let i=0;active.length;i++){
-    const next=[];
-    for(const district of active){
-      primary.push(district[i]);
-      if(district.length>i+1)next.push(district);
+  for(const districts of [originals,vectors]){
+    let active=[...districts.values()];
+    for(let i=0;active.length;i++){
+      const next=[];
+      for(const district of active){
+        primary.push(district[i]);
+        if(district.length>i+1)next.push(district);
+      }
+      active=next;
     }
-    active=next;
   }
   return primary.concat(estimates);
 }
@@ -118,7 +137,13 @@ export function limitCityFootprints(records,maxPoints,maxCount=2500,spread){
   let used=0;
   const ranked=records.slice().sort(compareBuildings);
   const crowded=spread&&(records.length>maxCount||records.reduce((n,b)=>n+buildingPointCount(b),0)>maxPoints);
-  for(const building of crowded?distributedBuildings(ranked,spread):ranked){
+  let ordered=crowded?distributedBuildings(ranked,spread):ranked;
+  if(crowded&&spread.outputMode==='3d'){
+    const printable=[],small=[];
+    for(const b of ordered)(fitsPrint(b,spread.mapFeatures?.buildings?.minArea??.16,.4)?printable:small).push(b);
+    ordered=printable.concat(small);
+  }
+  for(const building of ordered){
     const points=buildingPointCount(building);
     if(used+points>maxPoints)continue;
     kept.push(building);used+=points;
@@ -137,11 +162,24 @@ export function mergeBuildingFootprints(osm,tiles,width,height){
   const unmatched=tiles.filter(tile=>{
     if(tile.osmRef&&exactIDs.has(tile.osmRef))return false;
     const area=tile.footprint??tile.polygons.reduce((sum,p)=>sum+footprintArea(p),0);
-    for(const raw of lookup(footprintBounds(tile))){
+    const tileBox=footprintBounds(tile);
+    for(const raw of lookup(tileBox)){
       try{
         const overlap=polygonClipping.intersection(raw.polygons,tile.polygons);
         const covered=overlap.reduce((sum,p)=>sum+footprintArea(p),0);
         if(tile.detailSource==='urban'?covered>1e-4:covered>=area*(tile.members ? .999 : .75))return false;
+        // A city roof can already have been widened to nozzle size. Its area
+        // no longer matches the narrow tower it stands in for.
+        if(raw.landmarkModel && covered>0 && !tile.landmarkModel){
+          const modelArea=raw.polygons.reduce((sum,p)=>sum+footprintArea(p),0);
+          const sameName=raw.name && tile.name && raw.name.localeCompare(tile.name,undefined,{sensitivity:'base'})===0;
+          const a=raw.height?.metres,b=tile.height?.metres;
+          const sameTower=a>=45 && tile.height?.estimated===false && Math.abs(a-b)<a*.12;
+          const box=footprintBounds(raw);
+          const centered=Math.abs(box.minX+box.maxX-tileBox.minX-tileBox.maxX)<(tileBox.maxX-tileBox.minX)*.45 &&
+            Math.abs(box.minY+box.maxY-tileBox.minY-tileBox.maxY)<(tileBox.maxY-tileBox.minY)*.45;
+          if(covered>=modelArea*.7 && centered && (sameName||sameTower))return false;
+        }
       }catch{ /* Keep tile geometry if an overlap cannot be established. */ }
     }
     return true;

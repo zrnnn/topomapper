@@ -37,3 +37,19 @@ export function footprintIndex(records,width,height) {
     return hits;
   };
 }
+
+// Independent catalogs can place the same monument several metres apart.
+// Compare the modeled extents, which stay meaningful at any map print scale.
+export function sameLandmarkSite(a,b){
+  const x=a.bounds,y=b.bounds;
+  if(!x||!y)return false;
+  const area=p=>(p.maxX-p.minX)*(p.maxY-p.minY);
+  const small=Math.min(area(x),area(y)),large=Math.max(area(x),area(y));
+  if(small<=0 || small<large*.6)return false;
+  const overlap=Math.max(0,Math.min(x.maxX,y.maxX)-Math.max(x.minX,y.minX))*
+    Math.max(0,Math.min(x.maxY,y.maxY)-Math.max(x.minY,y.minY));
+  if(overlap<small*.76)return false;
+  if(a.assetId!=null && a.assetId===b.assetId)return true;
+  if(a.source===b.source)return false;
+  return Math.min(a.heightMetres,b.heightMetres)>.75*Math.max(a.heightMetres,b.heightMetres);
+}

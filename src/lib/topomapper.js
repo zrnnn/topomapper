@@ -12,7 +12,7 @@ import { DESIGN_PRESETS, applyDesignPreset } from './presets.js';
 import {initModelWorkflow} from './model-workflow.js';
 import {describeError,errorDetail,terrainProgress} from './operation-status.js';
 import {personalEndpoint} from './map-providers.js';
-import {MAP_PROVIDERS,MAP_TOTAL_TIMEOUT_MS} from './map-service.js';
+import {MAP_PROVIDERS,mapLoadAllowance} from './map-service.js';
 import {MAX_PRINT_MM,areaPlan,detailPlan} from './area-plan.js';
 import {selectionPolicy} from './selection-policy.js';
 import {LAYER_CHOICES,requestedStages,selectedLayers,layerWarning,incompleteMapLayers,mapCoverageNotice} from './layer-selection.js';
@@ -193,7 +193,9 @@ export function initTopomapper() {
         ? `Building tiles loaded: ${state.osmStatus.buildingCoverage.done}/${state.osmStatus.buildingCoverage.total}. Download the current coverage or choose Retry missing building tiles. `+mapCoverageNotice(missing.filter(key=>key!=='buildings'))
         : mapCoverageNotice(missing);
       if(active.buildings && (state.osmStatus.retryBuildingDetails||state.osmStatus.retryLandmarks)){
-        notice.textContent+=' Some direct building or landmark requests did not finish. Download the available model or return to Preview and retry OpenStreetMap details.';
+        notice.textContent+=state.osmStatus.footprintSurvey?.pending.length
+          ? ' Some original building details are still missing. Download this model now, or choose Continue loading original buildings in Preview.'
+          : ' Some direct building or landmark requests did not finish. Download the available model or return to Preview and retry OpenStreetMap details.';
       }
       notice.hidden=!notice.textContent.trim();
     }
@@ -611,7 +613,7 @@ export function initTopomapper() {
           const rectangles=result.data.buildings.filter(b=>b.vectorRectangle&&!b.members).length;
           const groups=result.data.buildings.filter(b=>b.members);
           const grouped=groups.reduce((sum,b)=>sum+b.members,0);
-          $('loadMetrics').textContent+=` Buildings kept · ${osmBuildings.toLocaleString()} direct OpenStreetMap footprints · ${tileBuildings.toLocaleString()} vector footprints${rectangles?` (${rectangles.toLocaleString()} simplified rectangles)`:''} · ${linked.toLocaleString()} linked landmark models.`;
+          $('loadMetrics').textContent+=` Buildings kept · ${osmBuildings.toLocaleString()} direct OpenStreetMap footprints · ${tileBuildings.toLocaleString()} vector footprints${rectangles?` (${rectangles.toLocaleString()} simplified rectangles)`:''} · ${linked.toLocaleString()} 3D landmark ${linked===1?'model':'models'}.`;
           const inventory=result.status.buildingInventory;
           if(inventory)$('loadMetrics').textContent+=` Checked ${inventory.observed.toLocaleString()} mapped building locations in ${inventory.done.length}/${inventory.done.length+inventory.pending.length} sections. Added ${(inventory.patches||0).toLocaleString()} neighborhood blocks around the detailed buildings.`;
           if(inventory?.mergedGroups)$('loadMetrics').textContent+=` ${inventory.mergedGroups.toLocaleString()} constrained groups joined a nearby block.`;
@@ -627,6 +629,9 @@ export function initTopomapper() {
           const found=result.status.landmarkCoverage.found;
           $('loadMetrics').textContent+=` Landmark search covered the full frame. ${found} OpenStreetMap model ${found===1?'link':'links'} found.`;
         }
+        if(result.status.landmarkCoverage?.nearby)$('loadMetrics').textContent+=' Found '+result.status.landmarkCoverage.nearby+' catalog entries in the selected frame.';
+        const footprintSurvey=result.status.footprintSurvey;
+        if(footprintSurvey)$('loadMetrics').textContent+=` Original building survey · ${footprintSurvey.records.toLocaleString()} OSM records checked · ${footprintSurvey.pending.length?footprintSurvey.pending.length+' batches remaining':'all batches complete'}. The model keeps the footprints that fit the print budget.`;
         if(result.status.buildingDetailNotice)$('loadMetrics').textContent+=' '+result.status.buildingDetailNotice;
         if(result.status.landmarkNotice)$('loadMetrics').textContent+=' '+result.status.landmarkNotice;
         if(result.status.urbanBlocks)$('loadMetrics').textContent+=` ${result.status.urbanBlocks.toLocaleString()} estimated blocks in built-up areas with coarse or missing footprint tiles.`;
@@ -1894,7 +1899,7 @@ export function initTopomapper() {
       const previousStep=retryLayers?workspaceStep:'2';
       let stage='frame';
       recordPendingLoad(request,stage);
-      const deadline=Date.now()+MAP_TOTAL_TIMEOUT_MS;
+      const deadline=Date.now()+mapLoadAllowance(mode,layers);
       clearSearch();
       const controller = new AbortController();
       activeJob = controller;
@@ -1914,7 +1919,7 @@ export function initTopomapper() {
       try {
         validateBounds(bounds);
         const cityOverview=areaPlan(bounds).large;
-        const detail=detailPlan(bounds,frame.wMm,frame.hMm,cityOverview);
+        const detail=detailPlan(bounds,frame.wMm,frame.hMm,cityOverview,mode);
         const {rows,cols}=detail;
         stage='terrain';
         recordPendingLoad(request,stage);
@@ -1995,7 +2000,7 @@ export function initTopomapper() {
         const providerNotice=$('mapProviderNotice');
         const credentials=accessDenied.length
           ? `${accessDenied.join(', ')} denied access. Check that provider’s account and API key under Area → Data provider options. Public providers work without an account.`
-          : wantsDetailRetry||(!mapComplete&&/HTTP (429|502|503|504)|timed out|retry in/i.test(state.osmStatus.error??''))
+          : (wantsDetailRetry&&!state.osmStatus.footprintSurvey?.pending.length)||(!mapComplete&&/HTTP (429|502|503|504)|timed out|retry in/i.test(state.osmStatus.error??''))
             ? 'Public map providers work without an account. Retry to request missing details, or configure an optional provider key under Area → Data provider options.'
             : '';
         providerNotice.textContent=[state.osmStatus.buildingDetailNotice,credentials].filter(Boolean).join(' ');
@@ -2009,7 +2014,7 @@ export function initTopomapper() {
         }
         $('terrainSource').classList.toggle('warning',!!terrainNotice || !mapComplete || !!state.osmStatus.landmarkNotice || (wantsTerrain && terrainPitch>1.05));
         $('retryMapLayers').textContent=state.osmStatus.buildingCoverage?'Retry missing building tiles':
-          wantsDetailRetry&&!missing.length?'Retry OpenStreetMap details':'Retry map layers';
+          state.osmStatus.footprintSurvey?.pending.length?'Continue loading original buildings':wantsDetailRetry&&!missing.length?'Retry OpenStreetMap details':'Retry map layers';
         $('retryMapLayers').hidden=!(missing.length||wantsDetailRetry);
         if($('modal').classList.contains('open')&&outputMode==='3d'&&workspaceStep!=='3')modelWorkflow.open(deadline);
       } catch(error) {

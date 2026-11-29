@@ -9,11 +9,11 @@ import {roadPoints} from './road-style.js';
 import {printDetail,printedLineWidth} from './print-detail.js';
 import {latitudeY} from './terrain.js';
 
-function lineSegments(roads,detail,layer){
+function lineSegments(roads,detail,layer,scale=100){
   const segments=[];
   for(const road of roads){
     if(road.underground)continue;
-    const points=roadPoints(road),margin=Math.max(.4,printedLineWidth(road,layer,detail,100))/2+.12;
+    const points=roadPoints(road),margin=Math.max(.4,printedLineWidth(road,layer,detail,scale))/2+.12;
     for(let i=1;i<points.length;i++){
       const a=points[i-1],b=points[i],length=Math.hypot(b[0]-a[0],b[1]-a[1]);
       if(length<.001)continue;
@@ -40,8 +40,8 @@ function obstacles(state,buildings,exclusions){
   const detail=printDetail(state);
   // Protect the courtyard as well as the roof of an identified building.
   return footprintIndex([...buildings.map(b=>({owner:b,polygons:b.polygons.map(p=>[p[0]])})),
-    ...exclusions.waterAreas,...exclusions.greenAreas,...lineSegments(exclusions.roadLines,detail,'roads'),
-    ...lineSegments(exclusions.waterLines,detail,'rivers')],state.wMm,state.hMm);
+    ...exclusions.waterAreas,...exclusions.greenAreas,...lineSegments(exclusions.roadLines,detail,'roads',exclusions.roadScale),
+    ...lineSegments(exclusions.waterLines,detail,'rivers',exclusions.riverScale)],state.wMm,state.hMm);
 }
 
 export function coverageClearance(state,buildings,exclusions){

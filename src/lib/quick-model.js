@@ -1,7 +1,7 @@
 import {modelInput,validateModelSettings,terrainReliefHeight,surfaceSections,layerBuilder,buildingMeshOptions,modelColor,MATERIAL_INLAY_MM,BOTTOM_SKIN_MM} from './model.js';
 import {createGeometry} from './geometry.js';
 import {modelTerrain} from './water-surface.js';
-import {buildBuildingMeshes} from './building-mesh.js';
+import {buildingMeshes} from './building-mesh.js';
 import {roadPoints} from './road-style.js';
 
 const MAX_PREVIEW_TRIANGLES=250000;
@@ -35,8 +35,9 @@ export function buildQuickModel(engine,state,settings){
   const input=modelInput(state,settings),s=input.state;
   const reliefHeight=terrainReliefHeight(s,settings.relief);
   const mesh={v:[],t:[],colors:[]};
+  let triangleBudget=MAX_PREVIEW_TRIANGLES;
   const add=(part,color)=>{
-    if(mesh.t.length+part.t.length>MAX_PREVIEW_TRIANGLES)throw new Error('Preview geometry is too large. Reduce detail or disable a layer.');
+    if(mesh.t.length+part.t.length>triangleBudget)throw new Error('Preview geometry is too large. Reduce detail or disable a layer.');
     const offset=mesh.v.length;
     for(const v of part.v)mesh.v.push([v[0],s.hMm-v[1],v[2]]);
     for(let i=0;i<part.t.length;i++){
@@ -73,10 +74,16 @@ export function buildQuickModel(engine,state,settings){
     }else add(terrain.mesh,modelColor(settings,'terrain'));
   }finally{owned.reverse().forEach(object=>object.delete());}
   const footprintIssues={repaired:0,skipped:input.clippedFootprintIssues};
-  const buildings=settings.buildings?buildBuildingMeshes(s,input.buildings,{...buildingMeshOptions(s,settings,surface),engine,issues:footprintIssues}):[];
+  const buildings=settings.buildings?buildingMeshes(s,input.buildings,{...buildingMeshOptions(s,settings,surface),engine,issues:footprintIssues}):[];
+  // Roofs and outside walls of an extrusion use at most three triangles
+  // per outline vertex. Give the bounded footprint geometry its own share.
+  triangleBudget+=3*Math.min(input.buildingStats.points,150000);
   const buildingColor=modelColor(settings,'buildings');
-  for(const {mesh:building,roof,landmark} of buildings){
-    if(landmark){add(building,buildingColor);continue;}
+  const drawn=new Set();
+  let landmarkCount=0;
+  for(const {mesh:building,roof,landmark,record} of buildings){
+    drawn.add(record);
+    if(landmark){landmarkCount++;add(building,buildingColor);continue;}
     // The bottom of each ordinary extrusion is buried inside the ground.
     building.t=building.t.filter(face=>face.some(i=>building.v[i][2]>0));
     for(const v of building.v){
@@ -87,9 +94,8 @@ export function buildQuickModel(engine,state,settings){
     add(building,buildingColor);
   }
   const counts=Object.fromEntries(['roads','water','green','rivers'].map(key=>[key,input[key].length]));
-  const drawn=new Set(buildings.map(({record})=>record));
   const meshSpacing=Math.max(surface.stepX,surface.stepY);
   return {mesh,width:s.wMm,height:s.hMm,reliefHeight:modeledRelief,meshSpacing,triangles:mesh.t.length,counts:{buildings:drawn.size,...counts},
-    landmarkCount:buildings.filter(b=>b.landmark).length,directBuildings:[...drawn].filter(record=>record.detailSource==='osm').length,
+    landmarkCount,directBuildings:[...drawn].filter(record=>record.detailSource==='osm').length,
     footprintIssues,buildingStats:input.buildingStats,narrowRoads:input.narrowRoads,settings:{...settings},previewOnly:true};
 }

@@ -9,6 +9,8 @@ import {parseAreas,buildingHeight} from '../src/lib/buildings.js';
 import {buildTerrainMesh,manifoldMesh} from '../src/lib/mesh.js';
 import {repairMeshSeams} from '../src/lib/mesh-seams.js';
 const engine=await init();engine.setup();
+const roof=(id,x,y,w,h)=>({id,detailSource:'osm',height:buildingHeight({height:'12'}),
+  polygons:[[[[x,y],[x+w,y],[x+w,y+h],[x,y+h],[x,y]]]]});
 const ring=[[20,20],[40,20],[40,40],[20,40],[20,20]],hole=[[25,25],[25,35],[35,35],[35,25],[25,25]];
 const state={wMm:100,hMm:80,shape:'rect',terrainData:{cols:2,rows:2,h:[0,10,0,10],delta:10,source:'Mapterhorn terrain'},renderBbox:{sw:{lat:0,lng:0},ne:{lat:.01,lng:.01}},osmData:{buildings:[{id:'b',polygons:[[ring,hole]],height:buildingHeight({height:'15'})}],roadLines:[[[10,5],[50,65]]],waterAreas:[{polygons:[[[[60,10],[75,10],[75,25],[60,25],[60,10]]]]}],greenAreas:[{polygons:[[[[5,45],[20,45],[20,60],[5,60],[5,45]]]]}],waterLines:[[[75,25],[85,60]]]}};
 function closed(mesh){const edges=new Map();for(const tri of mesh.t){assert.equal(new Set(tri).size,3);for(let j=0;j<3;j++){const a=tri[j],b=tri[(j+1)%3],k=[a,b].sort((x,y)=>x-y).join(':');const e=edges.get(k)||[0,0];e[0]++;e[1]+=a<b?1:-1;edges.set(k,e);}}for(const e of edges.values())assert.deepEqual(e,[2,0]);}
@@ -260,10 +262,11 @@ test('Exported 3MF inlays stop 1 mm below the local surface and meet the ground 
   const samples=[['Green areas',12,52],['Water',67,16],['Rivers',80,42.5],['Roads',14,11],['Buildings',22,29],['Buildings',38,29]];
   for(const [terrain,base] of [[true,4],[false,4],[false,1]]){
     const configured={...settings,terrain,base,roadHeight:300};
-    const reference=await buildModel(engine,state,{...configured,green:false,water:false,rivers:false,roads:false,buildings:false});
+    // Compare with the finished shoreline before adding the raised overlays.
+    const reference=await buildModel(engine,state,{...configured,green:false,rivers:false,roads:false,buildings:false});
     const source=await readParts(engine,reference);
     const parts=await readParts(engine,await buildModel(engine,state,configured));
-    const ground=parts.values().next().value, original=source.values().next().value;
+    const ground=parts.values().next().value, original=engine.Manifold.union([...source.values()]);
     const lower=original.translate([0,0,-1]);
     try {
       for(const [name,part] of parts){
@@ -282,7 +285,7 @@ test('Exported 3MF inlays stop 1 mm below the local surface and meet the ground 
         assert.ok(Math.abs(hits(ground).at(-1)-boundary)<.001,name+' socket');
       }
     } finally {
-      lower.delete();for(const solid of [...source.values(),...parts.values()])solid.delete();
+      lower.delete();original.delete();for(const solid of [...source.values(),...parts.values()])solid.delete();
     }
   }
 });
@@ -413,4 +416,49 @@ test('Preview and printable parts share widths and independent layer heights',as
   near(zMax(layerVertices('Rivers')),settings.base+.075);
   near(zMax(layerVertices('Water')),settings.base);
   near(zMax(layerVertices('Green areas')),settings.base+.15);
+});
+
+test('At print size nearby narrow roofs group across a cell edge and stay separate on a larger print',()=>{
+  const roofs=[roof('a',1.60,3.2,.28,.6),roof('b',1.94,3.2,.28,.6)];
+  const settings={...defaultModel(),width:100,water:false,roads:false};
+  const input=(osmData,options=settings)=>modelInput({...state,osmData},options);
+  const small=input({buildings:roofs});
+  assert.equal(small.buildingStats.printBlocks,1);
+  assert.equal(small.buildings[0].members,2);
+  assert.equal(small.buildingStats.omitted,0);
+  const large=input({buildings:roofs},{...settings,width:200});
+  assert.deepEqual(large.buildings.map(b=>b.id).sort(),['a','b']);
+  const corridor=roof('water',1.90,2,.03,2);
+  assert.equal(input({buildings:roofs,waterAreas:[corridor]}).buildings.length,0);
+  assert.equal(input({buildings:roofs,roadLines:[[[1.91,2],[1.91,4]]]}).buildings.length,0);
+});
+
+test('A small annex attaches only along a clear ordinary facade and an enclosed footprint is counted once',()=>{
+  const house=roof('house',5,5,2,2),shed=roof('shed',7.02,5.8,.22,.4),inside=roof('inside',5.3,5.3,.16,.18);
+  const input=(osmData)=>modelInput({...state,osmData},{...defaultModel(),width:100,water:false,roads:false});
+  const joined=input({buildings:[house,shed,inside]});
+  assert.equal(joined.buildings.length,1);
+  assert.equal(joined.buildings[0].id,house.id);
+  assert.ok(joined.buildings[0].footprint>4);
+  assert.equal(joined.buildingStats.joinedFootprints,1);
+  assert.equal(joined.buildingStats.coveredFootprints,1);
+  assert.equal(joined.buildingStats.omitted,0);
+  const blocked=input({buildings:[house,shed],waterAreas:[roof('canal',7,5,.02,2)]});
+  assert.equal(blocked.buildings[0].footprint,4);
+  assert.equal(blocked.buildingStats.joinedFootprints,0);
+  assert.equal(blocked.buildingStats.omitted,1);
+  assert.equal(input({buildings:[{...house,landmark:true},shed]}).buildings[0].footprint,4);
+});
+
+test('More than three thousand printable original roofs survive the actual multipart export',async()=>{
+  const buildings=Array.from({length:3060},(_,i)=>roof('osm/'+i,1+(i%60)*1.5,1+Math.floor(i/60)*1.4,.64,.64));
+  const source={...state,osmData:{buildings},terrainData:{cols:2,rows:2,h:[0,0,0,0],delta:0}};
+  const model=await buildModel(engine,source,{...defaultModel(),width:100,resolution:40,terrain:false,roads:false,water:false});
+  assert.equal(model.directBuildings,buildings.length);
+  const parts=await readParts(engine,model);
+  try{
+    const solids=parts.get('Buildings').decompose();
+    try{assert.equal(solids.length,3060);assert.ok(solids.every(s=>s.status()==='NoError'&&s.volume()>0));}
+    finally{for(const s of solids)s.delete();}
+  }finally{for(const p of parts.values())p.delete();}
 });

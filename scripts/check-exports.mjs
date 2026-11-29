@@ -46,6 +46,7 @@ try {
   const retryQueries=[];
   await context.route('**/*', async route => {
     const request = route.request(), target = new URL(request.url());
+    if(target.hostname==='3dmr.eu' && target.pathname==='/api/search/full')return route.fulfill({json:[]});
     if (target.origin === new URL(url).origin) return route.continue();
     if (request.method()==='POST') {
       const query=new URLSearchParams(request.postData()).get('data');
@@ -389,6 +390,7 @@ try {
   const hold=new Promise(resolve=>{releaseRoad=resolve;});
   await slowContext.route('**/*',async route=>{
     const req=route.request(),target=new URL(req.url());
+    if(target.hostname==='3dmr.eu' && target.pathname==='/api/search/full')return route.fulfill({json:[]});
     if(target.origin===new URL(url).origin)return route.continue();
     if(req.method()==='POST'){
       if(stoppedByUser)return route.fulfill({status:429,body:'rate limit exceeded'});
@@ -471,6 +473,7 @@ try {
   const elevationHold=new Promise(resolve=>{releaseElevation=resolve;});
   await recoveryContext.route('**/*',async route=>{
     const req=route.request(),target=new URL(req.url());
+    if(target.hostname==='3dmr.eu' && target.pathname==='/api/search/full')return route.fulfill({json:[]});
     if(target.origin===new URL(url).origin)return route.continue();
     if(target.hostname==='nominatim.openstreetmap.org'){
       searchStarted();
@@ -536,6 +539,7 @@ try {
   const tileStarted=new Promise(resolve=>{markTileStarted=resolve;});
   await interruptedContext.route('**/*',async route=>{
     const target=new URL(route.request().url());
+    if(target.hostname==='3dmr.eu' && target.pathname==='/api/search/full')return route.fulfill({json:[]});
     if(target.origin===new URL(url).origin)return route.continue();
     if(target.pathname.includes('/terrarium/')||/mapterhorn|open-elevation/.test(target.hostname)){
       if(elevationMode==='hold'){markTileStarted();await heldTile;return route.abort().catch(()=>{});}

@@ -1,7 +1,7 @@
 import polygonClipping from 'polygon-clipping';
 import earcut, {flatten, deviation} from 'earcut';
 import {createTerrainSurface} from './mesh.js';
-import {printDetail,MAX_NEIGHBORHOOD_BLOCKS} from './print-detail.js';
+import {printDetail} from './print-detail.js';
 import {buildingRiseMm} from './estimated-height.js';
 
 class TriangulationError extends Error {}
@@ -93,15 +93,13 @@ function repairFootprint(polygon,roof,engine){
   }
 }
 
-export function buildBuildingMeshes(state, buildings, options = {}) {
+export function* buildingMeshes(state, buildings, options = {}) {
   const scale=Number(options.buildingScale ?? 1), fallback=Number(options.fallbackHeight ?? 9);
   if(!Number.isFinite(scale)||scale<0.1||scale>10||!Number.isFinite(fallback)||fallback<1||fallback>100) throw new Error('Check the building height settings.');
-  if(buildings.length>3000 && (buildings.length>3000+MAX_NEIGHBORHOOD_BLOCKS || buildings.filter(b=>b.detailSource!=='census').length>3000)) throw new Error('More than 3,000 buildings selected. Choose a smaller area for 3MF export.');
   const surface=options.surface??createTerrainSurface(state,options);
   if(!state.renderBbox)throw new Error('Generate the map again to establish building scale.');
   const {metresPerMm,generalized}=printDetail(state);
   if(!Number.isFinite(metresPerMm)||metresPerMm<=0)throw new Error('Generate the map again to establish building scale.');
-  const meshes=[];
   const issues=options.issues??{repaired:0,skipped:0};
   const minimum=Math.max(options.minimumHeight??0,generalized ? .2 : 0);
   for(const building of buildings){
@@ -110,7 +108,7 @@ export function buildBuildingMeshes(state, buildings, options = {}) {
       let ground=Infinity;
       for(const [x,y,z] of mesh.v){if(z<=1e-5)ground=Math.min(ground,surface.heightAt(x,y));}
       const base=Math.max(.2,ground-.25);
-      meshes.push({record:building,mesh:{v:mesh.v.map(([x,y,z])=>[x,y,base+z*scale]),t:mesh.t},landmark:building,credit});
+      yield {record:building,mesh:{v:mesh.v.map(([x,y,z])=>[x,y,base+z*scale]),t:mesh.t},landmark:building,credit};
       continue;
     }
     const height=buildingRiseMm(building,metresPerMm,fallback,minimum)*scale;
@@ -131,16 +129,19 @@ export function buildBuildingMeshes(state, buildings, options = {}) {
       };
       try{
         const top=roof(polygon);
-        meshes.push({record:building,mesh:extrudeBuilding(polygon,0,top),roof:top});
+        yield {record:building,mesh:extrudeBuilding(polygon,0,top),roof:top};
       }catch(error){
         if(!(error instanceof TriangulationError))throw error;
         const pieces=repairFootprint(polygon,roof,options.engine);
         if(pieces.length){
           issues.repaired++;
-          for(const piece of pieces)meshes.push({record:building,...piece});
+          for(const piece of pieces)yield {record:building,...piece};
         }else issues.skipped++;
       }
     }
   }
-  return meshes;
+}
+
+export function buildBuildingMeshes(state,buildings,options){
+  return [...buildingMeshes(state,buildings,options)];
 }

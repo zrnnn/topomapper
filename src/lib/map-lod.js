@@ -67,7 +67,7 @@ export function applyMapPointBudget(data,{maxPoints=80000,minBuildingArea=1.5,ma
         available-=points;remaining-=points;return [item];
       });
     }
-    result.buildings=limitCityFootprints(result.buildings,remaining,maxBuildings);
+    result.buildings=limitCityFootprints(result.buildings,remaining,maxBuildings,spread);
   }
   let omittedForBudget=0;
   if(fitBuildings && countMapPoints(result)>maxPoints){

@@ -42,8 +42,9 @@ test('An open landmark surface is reconstructed as a closed printable mesh',asyn
 const berlin={...state,renderBbox:{sw:{lat:52.338,lng:13.088},ne:{lat:52.676,lng:13.762}}};
 const whole=landmarkQuery(berlin.renderBbox);
 const quarters=splitArea(berlin.renderBbox,4);
+const noNearby=async()=>({elements:[]});
 const findLinks=(lookup,extra={})=>loadLandmarkModels(berlin,{
-  signal:new AbortController().signal,budget:{bytes:0,maxBytes:32768},lookup,...extra
+  signal:new AbortController().signal,budget:{bytes:0,maxBytes:32768},nearbySearch:noNearby,lookup,...extra
 });
 
 test('Berlin citywide size limits and gateway timeouts cover all four quadrants',async()=>{
@@ -114,7 +115,7 @@ test('Subdivision stays bounded, cancellation retains outstanding sections, and 
   },{signal:controller.signal});
   assert.equal(cancelled.coverage.pending.length,1);
   let query;
-  const next=await loadLandmarkModels(state,{previous:limited.coverage,signal:new AbortController().signal,
+  const next=await loadLandmarkModels(state,{previous:limited.coverage,nearbySearch:noNearby,signal:new AbortController().signal,
     budget:{bytes:0,maxBytes:1024},lookup:async q=>{query=q;return {elements:[]};}});
   assert.equal(query,landmarkQuery(state.renderBbox));
   assert.deepEqual(next.coverage,{percent:100,found:0});
@@ -124,7 +125,7 @@ test('OSM-linked geometry replaces its footprint in 3D and carries source credit
   const elements=[{type:'way',id:7,tags:{building:'yes',name:'Test monument','3dmr':'9300001',height:'20 m'},
     geometry:[[1.0009,1.0009],[1.0011,1.0009],[1.0011,1.0011],[1.0009,1.0011],[1.0009,1.0009]].map(([lon,lat])=>({lon,lat}))}];
   let downloads=0,lookups=0;
-  const landmarkLoader=(state,options)=>loadLandmarkModels(state,{...options,getEngine:()=>engine,
+  const landmarkLoader=(state,options)=>loadLandmarkModels(state,{...options,nearbySearch:noNearby,getEngine:()=>engine,
     fetchImpl:async url=>{
       downloads++;
       assert.equal(url,'https://3dmr.eu/api/model/9300001');
@@ -159,4 +160,107 @@ test('OSM-linked geometry replaces its footprint in 3D and carries source credit
   assert.equal(unavailable.data.buildings[0].landmarkModel,undefined);
   assert.match(unavailable.status.landmarkNotice,/timed out/);
   assert.equal(unavailable.status.error,null);
+});
+
+test('A second landmark pass fills only the failed city section within the same load',async()=>{
+  const missing=landmarkQuery(quarters[2]),seen=[];
+  const result=await findLinks(async query=>{
+    seen.push(query);
+    if(query===whole)throw new Error('response exceeds size limit');
+    if(query===missing&&seen.filter(q=>q===query).length===1)throw Object.assign(new Error('HTTP 502'),{retryEndpoints:['https://mirror.fixture']});
+    return {elements:[]};
+  },{deadline:Date.now()+60000});
+  assert.deepEqual(seen,[whole,...quarters.map(landmarkQuery),missing]);
+  assert.deepEqual(result.coverage,{percent:100,found:0});
+  assert.deepEqual(result.warnings,[]);
+});
+
+test('Linked meshes retry a disconnected transfer without repeating discovery or permanent failures',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:1800000000000});
+  let queries=0;
+  const attempts=[],waiting=Promise.withResolvers();
+  const links=[93,94].map((id,i)=>({type:'node',id,lat:52.43,lon:13.425+i*.01,
+    tags:{'3dmr':String(9310000+id),name:'Test landmark '+id,height:'300'}}));
+  const job=findLinks(async()=>{queries++;return {elements:links};},{deadline:Date.now()+30000,getEngine:()=>engine,
+    progress:message=>{if(message.startsWith('Retrying'))waiting.resolve();},
+    fetchImpl:async url=>{
+      const id=url.split('/').at(-1);
+      attempts.push(id);
+      if(id==='9310093')return new Response(null,{status:404});
+      if(attempts.length===2)throw new TypeError('Connection interrupted');
+      return new Response(pyramidGlb());
+    }});
+  await waiting.promise;
+  t.mock.timers.tick(1500);
+  const result=await job;
+  assert.equal(queries,1);
+  assert.deepEqual(attempts,['9310093','9310094','9310094']);
+  assert.deepEqual(result.models.map(model=>model.id),['node/94']);
+  assert.equal(result.retryable,false);
+  assert.match(result.warnings.join(' '),/HTTP 404/);
+});
+
+test('A real catalog tower keeps its antenna, observation sphere and shaft in the exported city-size Buildings part',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const {nearbyLandmarks}=await import('../src/lib/landmark-catalog.js');
+  const calls=[];
+  const frame={...berlin,shape:'rect',wMm:240,hMm:200};
+  const asset=await readFile(new URL('./fixtures/berlin-fernsehturm-far.glb',import.meta.url));
+  const fetchImpl=async url=>{
+    calls.push(url);
+    if(url.endsWith('/search/full'))return Response.json([]);
+    if(url.endsWith('/berlin-fernsehturm-far.glb'))return new Response(asset);
+    return new Response(null,{status:404});
+  };
+  const result=await loadMapLayers(frame,{
+    previous:{data:{buildings:[],roadLines:[],waterAreas:[],waterLines:[],greenAreas:[],labels:[]},status:{completed:['buildings'],loaded:true,retryLandmarks:true}},
+    request:async()=>({elements:[]}),landmarkLoader:(s,o)=>loadLandmarkModels(s,{...o,getEngine:()=>engine,nearbySearch:nearbyLandmarks,fetchImpl})
+  });
+  assert.equal(result.status.landmarkCoverage.found,0);
+  assert.ok(calls.some(url=>url.endsWith('/berlin-fernsehturm-far.glb')));
+  const tower=result.data.buildings.find(b=>b.name==='Berlin Fernsehturm');
+  assert.equal(tower.landmarkModel.mesh.t.length,1588);
+  const render={...frame,osmData:result.data,mapSource:result.status.source};
+  const settings={...defaultModel(),terrain:false,roads:false,water:false,width:240,resolution:40};
+  assert.equal(buildQuickModel(engine,render,settings).landmarkCount,1);
+  const model=await buildModel(engine,render,settings);
+  assert.equal(model.landmarkFallbacks,0);assert.equal(model.landmarkCount,1);
+  const zip=await JSZip.loadAsync(await (await exportModel(model,'3mf')).blob.arrayBuffer());
+  const xml=await zip.file('3D/3dmodel.model').async('string');
+  assert.match(xml,/Codriver.*creativecommons.org/);
+  const object=xml.split('<object ').find(o=>o.match(/^[^>]*name="Buildings"/));
+  const points=Array.from(object.matchAll(/<vertex x="([^"]+)" y="([^"]+)" z="([^"]+)"/g),m=>m.slice(1).map(Number));
+  const top=Math.max(...points.map(p=>p[2])),low=Math.min(...points.map(p=>p[2]));
+  const widthAt=(lo,hi)=>{
+    const xs=points.filter(p=>{const h=(p[2]-low)/(top-low);return h>=lo && h<=hi;}).map(p=>p[0]);
+    assert.ok(xs.length);return Math.max(...xs)-Math.min(...xs);
+  };
+  const sphere=widthAt(.50,.65);
+  assert.ok(sphere>=.39 && sphere<.41);
+  assert.ok(widthAt(.07,.45)<sphere*.8);
+  assert.ok(widthAt(.83,1)<sphere*.4);
+});
+
+test('Repository location search accepts only georeferenced models inside the selected frame',async()=>{
+  const {nearbyLandmarks}=await import('../src/lib/landmark-catalog.js');
+  const rows=[[75,1.001,1.001,'Mesh by location'],[77,6,6,'Elsewhere'],['bad',1.001,1.001,'Invalid']];
+  const result=await nearbyLandmarks(state,{signal:new AbortController().signal,budget:{bytes:0,maxBytes:10000},fetchImpl:async(url,init)=>{
+    const req=new Request(url,init);
+    assert.match(req.headers.get('Content-Type'),/^text\/plain/);
+    assert.deepEqual((await req.json()).format,['id','latitude','longitude','title']);
+    return Response.json(rows);
+  }});
+  assert.deepEqual(result.elements.map(e=>[e.type,e.id]),[['repository',75]]);
+});
+
+test('An OSM placement and slightly offset catalog copies resolve to one mesh while neighboring landmarks survive',async()=>{
+  const linked={type:'node',id:501,lat:1.001,lon:1.001,tags:{'3dmr':'9300733',height:'20',name:'Tour'}};
+  const directory=[
+    {type:'repository',id:9300733,lat:1.00101,lon:1.00101,tags:{'3dmr':'9300733',height:'20',name:'Tower'}},
+    {type:'codriver',id:'test-tower',lat:1.00101,lon:1.00101,tags:{height:'20',name:'Tower'}},
+    {type:'node',id:502,lat:1.0017,lon:1.0017,tags:{'3dmr':'9300733',height:'20',name:'Other tower'}}
+  ];
+  const result=await loadLandmarkModels(state,{lookup:async()=>({elements:[linked]}),nearbySearch:async()=>({elements:directory}),
+    signal:new AbortController().signal,budget:{bytes:0,maxBytes:90000},getEngine:()=>engine,fetchImpl:async()=>new Response(pyramidGlb())});
+  assert.deepEqual(result.models.map(m=>m.id),['node/501','node/502']);
 });

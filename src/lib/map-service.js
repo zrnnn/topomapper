@@ -1,6 +1,9 @@
 import {readBounded,mapFailure,downloadDetail,DataLimitError} from './data-budget.js';
+import {isRegionalMirror} from './map-providers.js';
+import {retryAfterMs,waitForRetry} from './request-retry.js';
 export const MAP_REQUEST_TIMEOUT_MS=45000;
 export const MAP_TOTAL_TIMEOUT_MS=285000;
+export const mapLoadAllowance=(mode,layers)=>mode==='3d'&&layers.buildings?480000:MAP_TOTAL_TIMEOUT_MS;
 export const MAP_QUERY_TIMEOUT_SECONDS=30;
 export const MAP_PROVIDERS=['https://overpass.private.coffee/api/interpreter','https://overpass-api.de/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
 const cooldown=new Map(),providerQueue=new Map();
@@ -12,7 +15,7 @@ export function rankProviders(endpoints){
   return [...endpoints].sort((a,b)=>{
     const tier=url=>{
       const host=new URL(url).hostname;
-      if(!MAP_PROVIDERS.includes(url) && host!=='ovp.dresel.systems')return 0;
+      if(!MAP_PROVIDERS.includes(url) && !isRegionalMirror(url))return 0;
       return host.endsWith('.ru')?2:1;
     };
     return tier(a)-tier(b)||Number(providerQueue.has(a))-Number(providerQueue.has(b))||(speeds.get(a)??Infinity)-(speeds.get(b)??Infinity);
@@ -54,26 +57,41 @@ export function isCompleteMapResponse(data){
     data.elements.every(el=>Number.isSafeInteger(el?.id) && ['node','way','relation'].includes(el.type));
 }
 export async function requestMapData(query,options={}){
-  try{return await requestMapAttempt(query,options);}
-  catch(error){
-    const {retryTransient,signal,progress}=options;
-    if(!retryTransient||!error.retryEndpoints?.length||signal?.aborted)throw error;
-    const now=Date.now();
-    const endpoints=error.retryEndpoints.filter(url=>(cooldown.get(url)?.until??now)-now<=30000);
-    if(!endpoints.length)throw error;
-    const delay=Math.max(1500,Math.min(...endpoints.map(url=>(cooldown.get(url)?.until??now)-now+20)));
-    progress?.(`Waiting ${Math.ceil(delay/1000)} s for a public or configured OpenStreetMap mirror before retrying`);
-    await new Promise((resolve,reject)=>{
-      const abort=()=>{clearTimeout(timer);reject(signal.reason);};
-      const timer=setTimeout(()=>{signal?.removeEventListener('abort',abort);resolve();},delay);
-      signal?.addEventListener('abort',abort,{once:true});
-    });
-    return requestMapAttempt(query,{...options,endpoints});
+  const {retryTransient,retryDeadline,progress,budget}=options;
+  let signal=options.signal;
+  if(Number.isFinite(retryDeadline)){
+    const remaining=retryDeadline-Date.now();
+    if(remaining<=0)throw new DOMException('OpenStreetMap request time allowance reached','TimeoutError');
+    const timer=AbortSignal.timeout(Math.ceil(remaining));
+    signal=signal?AbortSignal.any([signal,timer]):timer;
+  }
+  let endpoints=options.endpoints,round=0;
+  for(;;){
+    try{return await requestMapAttempt(query,{...options,endpoints,signal});}
+    catch(error){
+      if(!retryTransient||!error.retryEndpoints?.length||error.splitRecommended===true||signal?.aborted||
+        (budget && budget.bytes>=budget.maxBytes))throw error;
+      // Ordinary requests get one recovery pass. Priority details can use
+      // the rest of their allocated time if a mirror can serve them in it.
+      if(!Number.isFinite(retryDeadline)&&round>=1)throw error;
+      const now=Date.now(),until=Number.isFinite(retryDeadline)?retryDeadline:now+31000;
+      const backoff=Math.min(30000,1500*2**Math.min(round,5));
+      endpoints=error.retryEndpoints.filter(url=>Math.max(now+backoff,cooldown.get(url)?.until??0)+500<until);
+      if(!endpoints.length){
+        error.retryAt=Math.min(...error.retryEndpoints.map(url=>Math.max(now+backoff,cooldown.get(url)?.until??0)));
+        throw error;
+      }
+      const delay=Math.max(backoff,Math.min(...endpoints.map(url=>(cooldown.get(url)?.until??now)-now+20)));
+      progress?.(`Waiting ${Math.ceil(delay/1000)} s for an OpenStreetMap mirror · retry ${++round}`);
+      await waitForRetry(delay,signal);
+      if(Number.isFinite(retryDeadline)&&Date.now()>=retryDeadline)throw error;
+    }
   }
 }
 
-async function requestMapAttempt(query,{signal,progress=()=>{},fetchImpl=fetch,timeoutMs=MAP_REQUEST_TIMEOUT_MS,endpoints=MAP_PROVIDERS,preferLastSuccessful=true,budget,onBytes,onAccessDenied,firstResponseMs=FIRST_RESPONSE_MS,maxBytes,decodeBytes}={}){
+async function requestMapAttempt(query,{signal,progress=()=>{},fetchImpl=fetch,timeoutMs=MAP_REQUEST_TIMEOUT_MS,endpoints=MAP_PROVIDERS,preferLastSuccessful=true,budget,onBytes,onSuccess,onAccessDenied,firstResponseMs=FIRST_RESPONSE_MS,maxBytes,decodeBytes}={}){
   if(preferLastSuccessful)endpoints=rankProviders(endpoints);
+  else endpoints=[...endpoints].sort((a,b)=>Number(providerQueue.has(a))-Number(providerQueue.has(b)));
   const errors=[],retryEndpoints=[];
   for(let i=0;i<endpoints.length;i++){
     signal?.throwIfAborted();
@@ -101,15 +119,13 @@ async function requestMapAttempt(query,{signal,progress=()=>{},fetchImpl=fetch,t
           clearTimeout(headerTimer);
           if(!response.ok){
             if([429,406].includes(response.status)){
-              const retry=response.headers?.get?.('Retry-After');
-              const delay=Number.isFinite(Number(retry))?Number(retry)*1000:Date.parse(retry)-Date.now();
-              pauseProvider(endpoints[i],`HTTP ${response.status} rate limit cooldown`,Math.max(30000,delay||0));
+              pauseProvider(endpoints[i],`HTTP ${response.status} rate limit cooldown`,Math.max(30000,retryAfterMs(response)));
             }
-            if([502,503,504].includes(response.status))pauseProvider(endpoints[i],`HTTP ${response.status}`,10000);
-            if([401,403].includes(response.status)&&!MAP_PROVIDERS.includes(endpoints[i])&&host!=='ovp.dresel.systems')onAccessDenied?.(host);
+            if([408,500,502,503,504].includes(response.status))pauseProvider(endpoints[i],`HTTP ${response.status}`,Math.max(10000,retryAfterMs(response)));
+            if([401,403].includes(response.status)&&!MAP_PROVIDERS.includes(endpoints[i])&&!isRegionalMirror(endpoints[i]))onAccessDenied?.(host);
             void response.body?.cancel().catch(()=>{});
             throw Object.assign(new Error(`${host}: HTTP ${response.status}${response.status===429?' rate limit exceeded':''}`),
-              {transient:[406,429,502,503,504].includes(response.status)});
+              {transient:[406,408,429,500,502,503,504].includes(response.status)});
           }
           let bytes;
           if (response.body || response.arrayBuffer) {
@@ -120,11 +136,13 @@ async function requestMapAttempt(query,{signal,progress=()=>{},fetchImpl=fetch,t
           progress(`Checking map data from ${new URL(endpoints[i]).hostname}`);
           if (!decodeBytes && !isCompleteMapResponse(data)) {
             const reason = mapFailure(data?.remark);
+            if(reason==='quota')pauseProvider(endpoints[i],'API rate limit exceeded',Math.max(30000,retryAfterMs(response)));
             const messages = {quota:'API rate limit exceeded', timeout:'query timed out', size:'response exceeds size limit'};
             throw Object.assign(new Error(new URL(endpoints[i]).hostname + ': ' +
               (messages[reason] || 'incomplete map response')), {code:reason,queryTimedOut:reason==='timeout'});
           }
           if (bytes) onBytes?.(bytes);
+          onSuccess?.(endpoints[i]);
           const elapsed=performance.now()-started;
           speeds.set(endpoints[i],speeds.has(endpoints[i])?speeds.get(endpoints[i])*.7+elapsed*.3:elapsed);
           return data;

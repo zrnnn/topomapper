@@ -7,7 +7,7 @@ import {areaPlan} from './area-plan.js';
 import {selectedLayers} from './layer-selection.js';
 import {waterElevation} from './water-elevation.js';
 
-    export const buildOverpassQuery = (state,bbox,buildingPerimeter,stage,{limit,landmarks=false,buildingSample=false,mappedHeights=true}={}) => {
+    export const buildOverpassQuery = (state,bbox,buildingPerimeter,stage,{limit,landmarks=false,buildingSample=false,mappedHeights=true,idPage}={}) => {
       const layers=selectedLayers(state);
       const parts=layers.buildings && state.outputMode==='3d' && !state.cityOverview &&
         areaPlan(state.renderBbox).km2<=1;
@@ -41,7 +41,13 @@ import {waterElevation} from './water-elevation.js';
       const requested=Array.isArray(stage)?stage:[stage];
       const timeout=buildingSample?14:MAP_QUERY_TIMEOUT_SECONDS;
       const maxsize=buildingSample?33554432:67108864;
-      return `[out:json][maxsize:${maxsize}][timeout:${timeout}];(${requested.map(name=>statements[name]||'').join('')});out geom${limit?` ${limit}`:''};`;
+      const selection=`[out:json][maxsize:${maxsize}][timeout:${timeout}];(${requested.map(name=>statements[name]||'').join('')});`;
+      if(idPage){
+        const reads=['way','relation'].filter(type=>idPage[type]!=null).map(type=>
+          `${type}.roofs(if:id()>${idPage[type]});out ids ${limit};`);
+        return selection.slice(0,-1)+'->.roofs;'+reads.join('');
+      }
+      return selection+`out geom${limit?` ${limit}`:''};`;
     };
 
 

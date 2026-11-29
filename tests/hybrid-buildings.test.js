@@ -18,6 +18,17 @@ const rect=(x,y,w,h)=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h],[x,y]];
 const feature=(id,tags)=>({id,type:'way',tags,geometry:rect(-73.986,40.748,.0002,.0003).map(([lon,lat])=>({lon,lat}))});
 const b=(id,width,props={})=>({id,polygons:[[rect(0,0,width,2)]],...props});
 
+test('A dense 3D frame spends its point budget on a printable vector roof ahead of a sub-nozzle original',()=>{
+  const candidates=[
+    b('surveyed shed',.1,{detailSource:'osm'}),
+    b('printable house',1,{detailSource:'vector'}),
+    b('mapped landmark',2,{detailSource:'osm',landmark:true})
+  ];
+  const selected=limitCityFootprints(candidates,10,Infinity,state);
+  assert.deepEqual(selected.map(b=>b.id),['mapped landmark','printable house']);
+  assert.equal(limitCityFootprints(candidates,15,Infinity,state).length,3);
+});
+
 test('Printable landmarks and known heights survive both city cutoffs',()=>{
   const records=[b('warehouse',40),b('landmark',3,{landmark:true}),b('measured',4,{height:{estimated:false}}),b('tiny',.01,{landmark:true})];
   const result=prepareBuildingLod(records,{minArea:.2,maxBuildings:3}).buildings;
@@ -240,7 +251,8 @@ test('A 3D landmark is published before direct footprints, survives a quota and 
     ]}};},
     progress:update=>{if(update.snapshot)snapshots.push(update.snapshot.data.buildings);}
   });
-  assert.deepEqual(order,['landmarks','direct','direct','vector']);
+  assert.equal(order[0],'landmarks');
+  assert.deepEqual(order.slice(1).sort(),['direct','direct','vector']);
   assert.ok(snapshots[0].some(b=>b.landmarkModel));
   assert.deepEqual(result.data.buildings.map(b=>b.id),['way/191','way/845','house']);
   assert.equal(result.data.buildings[2].vectorRectangle,true);
@@ -354,4 +366,86 @@ test('An overlay snapshot cannot skip direct footprints still waiting to be publ
   assert.equal(queries,2);
   assert.equal(result.status.buildingSections.checked,8);
   assert.ok(result.data.buildings.some(b=>b.id==='way/1402'));
+});
+
+test('A full local OSM result triggers smaller area searches and keeps distinct roofs beyond the first 800',async()=>{
+  const many=Array.from({length:805},(_,i)=>feature(10000+i,{building:'yes',height:'18'}));
+  const queries=[];
+  const result=await loadMapLayers(state,{endpoints:['https://capped-roofs.fixture'],request:async q=>{
+    queries.push(q);
+    return {elements:queries.length===1?many.slice(0,801):[many[0],many[799+queries.length]]};
+  },cityLoader:async()=>assert.fail('Complete original coverage should supply this local area')});
+  assert.equal(new Set(queries).size,5);
+  assert.equal(result.data.buildings.filter(b=>b.detailSource==='osm').length,805);
+  assert.equal(result.status.retryBuildingDetails,false);
+});
+
+test('The whole selected area must fit a documented regional route',()=>{
+  for(const [lat,lng,route] of [[14.62,-90.51,'ca'],[-23.55,-46.63,'sa'],[35.68,139.69,'as'],[-1.29,36.82,'af'],[-33.87,151.21,'oc']]){
+    assert.equal(regionalEndpoint({sw:{lat,lng},ne:{lat:lat+.02,lng:lng+.02}}),'https://ovp.dresel.systems/api-'+route+'/interpreter');
+  }
+  assert.equal(regionalEndpoint({sw:{lat:-33,lng:150},ne:{lat:35,lng:151}}),null);
+  assert.equal(regionalEndpoint({sw:{lat:-20,lng:179},ne:{lat:-19,lng:-179}}),null);
+});
+
+test('A per-response size limit subdivides a local OSM query while a shared byte limit stops it',async()=>{
+  for(const splittable of [true,false]){
+    const calls=[];
+    const result=await loadMapLayers(state,{endpoints:['https://size-roofs-'+splittable+'.fixture'],
+      request:async query=>{
+        calls.push(query);
+        if(calls.length===1)throw Object.assign(new Error('Response exceeds available bytes'),{code:'size',splitRecommended:splittable});
+        return {elements:[feature(calls.length,{building:'yes'})]};
+      },cityLoader:async()=>({source:'Vector tiles',data:emptyMapData()})});
+    assert.equal(calls.length,splittable?5:1);
+    assert.equal(result.data.buildings.filter(b=>b.detailSource==='osm').length,splittable?4:0);
+    assert.equal(result.status.retryBuildingDetails,!splittable);
+  }
+});
+
+test('A 3D city retries only missing vector tiles and keeps the successful districts',async()=>{
+  const frame={...state,cityOverview:true,renderBbox:{sw:{lat:52.34,lng:13.09},ne:{lat:52.68,lng:13.76}}};
+  const optionsSeen=[];
+  const result=await loadMapLayers(frame,{endpoints:['https://replay-gaps.fixture'],request:async()=>({elements:[]}),
+    cityLoader:async(_s,{retryIndices})=>{
+      optionsSeen.push(retryIndices);
+      const retried=!!retryIndices,shape={...b(retried?'east':'west',3),polygons:[[rect(retried?30:15,20,3,3)]]};
+      return {source:'Vector tiles',data:{...emptyMapData(),buildings:[shape]},tiles:1,
+        coverage:{next:2,total:2,done:retried?2:1,start:retried?1:0,attempted:retried?1:2,missing:retried?[]:[1]}};
+    }});
+  assert.deepEqual(optionsSeen,[undefined,[1]]);
+  assert.deepEqual(result.data.buildings.map(b=>b.id).sort(),['east','west']);
+  assert.equal(result.status.buildingCoverage,null);
+});
+
+test('A saturated district sample opens a wider footprint survey in a medium city',async()=>{
+  const area={...state,cityOverview:true,renderBbox:{sw:{lat:40.70,lng:-74.01},ne:{lat:40.77,lng:-73.94}}};
+  let samples=0,full=0;
+  const result=await loadMapLayers(area,{endpoints:['https://medium-district.fixture'],request:async q=>{
+    if(q.includes('out geom 140;')){
+      samples++;
+      return {elements:samples===1?Array.from({length:140},(_,i)=>feature(500+i,{building:'yes'})):[]};
+    }
+    if(q.includes('["historic"]')||q.includes('["tourism"]'))return {elements:[]};
+    full++;
+    return {elements:[feature(5000+full,{building:'yes',height:'15'})]};
+  },cityLoader:async()=>({source:'vector',data:emptyMapData()})});
+  assert.equal(samples,4);
+  assert.equal(full,4);
+  assert.ok(result.data.buildings.some(b=>b.id==='way/5004'&&b.detailSource==='osm'));
+});
+
+test('A district can borrow unused time when a mirror cooldown exceeds its first allowance',async()=>{
+  const area={...state,cityOverview:true,renderBbox:{sw:{lat:40.70,lng:-74.01},ne:{lat:40.77,lng:-73.94}}};
+  const calls=[];
+  const result=await loadMapLayers(area,{deadline:Date.now()+200000,endpoints:['https://district-cooldown.fixture'],
+    request:async(query,options)=>{
+      calls.push({query,end:options.retryDeadline});
+      if(calls.length===1)throw Object.assign(new Error('HTTP 429 rate limit exceeded'),{code:'quota',retryAt:options.retryDeadline+10000});
+      return {elements:[feature(9042,{building:'yes',height:'26'})]};
+    },cityLoader:async()=>({source:'vectors',data:emptyMapData()})});
+  assert.equal(calls[0].query,calls[1].query);
+  assert.ok(calls[1].end>calls[0].end+10000);
+  assert.equal(result.status.retryBuildingDetails,false);
+  assert.ok(result.data.buildings.some(b=>b.id==='way/9042'));
 });

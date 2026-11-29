@@ -43,7 +43,7 @@ export function focusArea(bounds,maxKm2){
   return {sw:{lat:latitude-halfHeight,lng:longitude-halfWidth},ne:{lat:latitude+halfHeight,lng:longitude+halfWidth}};
 }
 
-export function detailPlan(bounds,width=200,height=140,overview=false) {
+export function detailPlan(bounds,width=200,height=140,overview=false,mode='2d') {
   const {km2}=areaPlan(bounds);
   // Sparse source coverage and city budgets can warrant a coarser terrain
   // grid than the smallest vector feature. Size each axis independently.
@@ -51,7 +51,7 @@ export function detailPlan(bounds,width=200,height=140,overview=false) {
   const count=mm=>1+Math.ceil(Math.min(MAX_PRINT_MM,mm)*MAP_DETAIL_MULTIPLIER/pitch);
   const rows=count(height),cols=count(width),samples=Math.max(rows,cols);
   const metresPerDetail=MIN_DETAIL_MM*Math.sqrt(km2*1e6/(width*height));
-  const minArea=!overview&&km2<1?.04:PRINT_DETAIL_MM**2;
+  const minArea=!overview&&km2<1?.04:mode==='3d'?.16:PRINT_DETAIL_MM**2;
   // A polygon with area A must have perimeter >= sqrt(4*pi*A).
   // This conservative server filter removes only certainly too-small ways;
   // exact footprint area (and relation holes) is still checked after projection.

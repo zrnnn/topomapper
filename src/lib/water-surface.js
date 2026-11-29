@@ -114,6 +114,48 @@ function waterBodies(engine,input,geometry,scale,keep){
   return {bodies,mask,levelMask,flowMask};
 }
 
+// Elevation samples average land and water across the shoreline. Blend the
+// sampled bank back to the lake datum over a short strip before cutting the
+// inlay. Doing this on the terrain grid also updates every layer that sits on it.
+function gradeShoreline(grid,{rows,cols,stepX,stepY},bodies,frame,width,scale){
+  const radiusSquared=width*width;
+  const distances=new Float64Array(grid.length).fill(radiusSquared);
+  const datums=new Float64Array(grid.length);
+  for(const {polygons,relative} of bodies){
+    for(const ring of polygons[0]){
+      for(let i=0,j=ring.length-1;i<ring.length;j=i++){
+        const [x,y]=ring[j], [u,v]=ring[i], dx=u-x,dy=v-y;
+        const lengthSquared=dx*dx+dy*dy;
+        if(!lengthSquared||onFrame((x+u)/2,(y+v)/2,frame))continue;
+        const firstCol=Math.max(0,Math.ceil((Math.min(x,u)-width)/stepX));
+        const lastCol=Math.min(cols-1,Math.floor((Math.max(x,u)+width)/stepX));
+        const firstRow=Math.max(0,Math.ceil((Math.min(y,v)-width)/stepY));
+        const lastRow=Math.min(rows-1,Math.floor((Math.max(y,v)+width)/stepY));
+        for(let row=firstRow;row<=lastRow;row++){
+          for(let col=firstCol;col<=lastCol;col++){
+            const index=row*cols+col, px=col*stepX-x, py=row*stepY-y;
+            const t=Math.max(0,Math.min(1,(px*dx+py*dy)/lengthSquared));
+            const distance=(px-t*dx)**2+(py-t*dy)**2;
+            if(distance>=distances[index])continue;
+            distances[index]=distance;
+            datums[index]=relative;
+          }
+        }
+      }
+    }
+  }
+  // Keep the ordinary triangulation, but avoid tiny height edits on flat maps
+  // where the exact vertical shoreline already prints cleanly.
+  const tolerance=.2/scale;
+  for(let index=0;index<grid.length;index++){
+    if(distances[index]>=radiusSquared)continue;
+    const difference=datums[index]-grid[index];
+    const correction=Math.max(0,Math.abs(difference)-tolerance)*Math.sign(difference);
+    const t=Math.sqrt(distances[index])/width;
+    grid[index]+=correction*(1-t*t*(3-2*t));
+  }
+}
+
 // Replace complete vertical columns so high DEM samples cannot break through
 // the water, and low DEM samples receive ground beneath the thin colored skin.
 export function modelTerrain(engine,input,settings,options,keep){
@@ -123,7 +165,13 @@ export function modelTerrain(engine,input,settings,options,keep){
   const {bodies,mask,levelMask,flowMask}=waterBodies(engine,input,geometry,scale,keep);
   const lowest=bodies.reduce((lo,b)=>Math.min(lo,b.relative),0);
   const base=settings.base-lowest*scale;
-  const mesh=buildTerrainMesh(s,{...options,base});
+  const demStep=Math.max(s.wMm/Math.max(1,s.terrainData.cols-1),s.hMm/Math.max(1,s.terrainData.rows-1));
+  const printStep=Math.max(s.wMm,s.hMm)/Math.min(settings.resolution,80);
+  const bankWidth=Math.min(4,Math.max(.8,1.5*printStep,2*demStep));
+  const conditionGrid=bodies.length&&options.targetHeight>.2
+    ?(grid,spacing)=>gradeShoreline(grid,spacing,bodies,geometry.getClipPolygon(),bankWidth,scale)
+    :undefined;
+  const mesh=buildTerrainMesh(s,{...options,base,conditionGrid});
   const groups=new Map();
   for(const body of bodies){
     body.level=Math.fround(settings.base+(body.relative-lowest)*scale);

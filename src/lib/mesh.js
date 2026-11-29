@@ -17,7 +17,7 @@ export function meshResolution(state,setting,{layered=false,layerPoints=0}={}){
   return Math.max(STANDARD_MESH_LIMIT,Math.min(target,ULTRA_MESH_RESOLUTION));
 }
 
-export function createTerrainSurface(state,{resolution=160,targetHeight=10,base=2,layered=false,layerPoints=0}={}){
+export function createTerrainSurface(state,{resolution=160,targetHeight=10,base=2,layered=false,layerPoints=0,conditionGrid}={}){
   if(!state.terrainData || !Number.isFinite(targetHeight) || targetHeight<0 || targetHeight>100000){
     throw new Error('Calculated relief height is outside the supported range.');
   }
@@ -33,6 +33,7 @@ export function createTerrainSurface(state,{resolution=160,targetHeight=10,base=
   if(scale){
     for(let r=0;r<rows;r++)for(let c=0;c<cols;c++)grid[r*cols+c]=getZInterpolated(c/(cols-1),r/(rows-1));
     for(let i=0;i<2;i++)grid=smoothPass(grid,rows,cols);
+    conditionGrid?.(grid,{rows,cols,stepX,stepY});
   }
   const heightAt=(x,y)=>{
     const gx=Math.max(0,Math.min(cols-1,x/stepX));

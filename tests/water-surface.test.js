@@ -21,6 +21,49 @@ const near=(actual,expected,tolerance=.0005)=>assert.ok(Math.abs(actual-expected
 const part=(result,name)=>manifoldMesh(engine,result.parts.find(p=>p.name===name).mesh);
 const hits=(solid,x,y)=>solid.rayCast([x,100-y,-1],[x,100-y,100]).map(h=>h.position[2]);
 
+function visibleFace(mesh,x,y){
+  let visible;
+  for(const [i,face] of mesh.t.entries()){
+    const [a,b,c]=face.map(id=>mesh.v[id]);
+    const det=(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+    if(det<=1e-8)continue;
+    const u=((x-a[0])*(c[1]-a[1])-(100-y-a[1])*(c[0]-a[0]))/det;
+    const v=((b[0]-a[0])*(100-y-a[1])-(b[1]-a[1])*(x-a[0]))/det;
+    if(u<0||v<0||u+v>1)continue;
+    const height=a[2]+u*(b[2]-a[2])+v*(c[2]-a[2]);
+    if(!visible||height>visible.height)visible={height,color:mesh.colors[i]};
+  }
+  return visible;
+}
+
+test('Steep shorelines blend to the lake datum in the preview and in the printable terrain',async()=>{
+  const lake=rect(40,18,75,82,145);
+  lake.polygons[0].push(boxRing(52,30,64,65).reverse());
+  const area={...frame,terrainData:dem,osmData:{waterAreas:[lake]}};
+  const config={...settings,base:2,resolution:80,relief:400};
+  const terrainScale=config.relief/100/metresPerPrintMm(frame.renderBbox,100);
+  const level=config.base+45*terrainScale;
+  const preview=buildQuickModel(engine,area,config).mesh;
+  const parts=await readParts(engine,await buildModel(engine,area,config));
+  try{
+    const water=parts.get('Water'),ground=parts.get('Terrain');
+    for(const y of [33.21,49.37,73.15]){
+      near(hits(water,45,y).at(-1),level);
+      near(hits(water,45,y)[0],level-1);
+      assert.equal(visibleFace(preview,45,y)?.color,'#6A9EA9');
+      for(const x of [39.99,75.01]){
+        near(hits(ground,x,y).at(-1),level,1.25);
+        near(visibleFace(preview,x,y)?.height,level,1.25);
+      }
+    }
+    assert.equal(hits(water,58,49.37).length,0);
+    near(hits(ground,58,49.37).at(-1),config.base+58*terrainScale);
+    near(hits(ground,86,49.37).at(-1),config.base+86*terrainScale);
+  }finally{
+    for(const solid of parts.values())solid.delete();
+  }
+});
+
 test('Mapped water levels survive OSM parsing and tile stitching, including sea level and signed elevations',()=>{
   const coords=[{lat:.002,lon:.002},{lat:.002,lon:.008},{lat:.008,lon:.008},{lat:.008,lon:.002},{lat:.002,lon:.002}];
   const data=parseMapStage([{type:'way',id:5,tags:{natural:'water',ele:'-25 m'},geometry:coords}],frame,'water');
@@ -79,18 +122,7 @@ test('Quick preview and reopened 3MF keep a sloping river between a level lake a
         assert.equal(crossing.length,2);
         near(crossing[1],z);near(crossing[0],z-1);
         near(hits(parts.get('Terrain'),x,y).at(-1),crossing[0]);
-        // Sample the visible preview face, including its actual display material.
-        let visible;
-        for(const [i,face] of quick.t.entries()){
-          const [a,b,c]=face.map(id=>quick.v[id]);
-          const det=(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
-          if(det<=1e-8)continue;
-          const u=((x-a[0])*(c[1]-a[1])-(100-y-a[1])*(c[0]-a[0]))/det;
-          const v=((b[0]-a[0])*(100-y-a[1])-(b[1]-a[1])*(x-a[0]))/det;
-          if(u<0||v<0||u+v>1)continue;
-          const height=a[2]+u*(b[2]-a[2])+v*(c[2]-a[2]);
-          if(!visible||height>visible.height)visible={height,color:quick.colors[i]};
-        }
+        const visible=visibleFace(quick,x,y);
         assert.equal(visible?.color,'#6A9EA9');
         near(visible.height,z,.005);
       }

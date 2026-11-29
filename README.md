@@ -2,7 +2,7 @@
 
 Turn a place into a map you can make. Draw a frame around a mountain, city or coastline, then create layered artwork for paper, a laser or a pen plotter, or a relief model for a 3D printer. Topomapper runs in your browser. The default data sources work without an account.
 
-**[Open Topomapper](https://zrnnn.github.io/topomapper/)** · [What's new in 0.7.0](docs/release-notes.md) · [All releases](https://github.com/zrnnn/topomapper/releases)
+**[Open Topomapper](https://zrnnn.github.io/topomapper/)** · [What's new in 0.7.1](docs/release-notes.md) · [All releases](https://github.com/zrnnn/topomapper/releases)
 
 ## 1. Choose your area
 
@@ -20,7 +20,7 @@ Switch on the layers your map needs, then select **Load map & preview**. **Water
 
 ![Layer selection for a 3D map, showing the terrain, water, roads and building switches](docs/images/layers.webp)
 
-For a mountain relief, start with terrain alone. For a city, enable buildings and the street classes you want. Automatic loading looks for linked landmarks and original OpenStreetMap buildings. It can fill the remaining coverage with mapped vector footprints or simplified building groups. A city overview represents several small structures as one printable block. Coverage and measured heights vary by location.
+For a mountain relief, start with terrain alone. For a city, enable buildings and the street classes you want. Automatic loading looks for landmark meshes by OSM link and geographic location, alongside original OpenStreetMap buildings. It can fill the remaining coverage with mapped vector footprints or simplified building groups. At the finished print size, individual roofs that meet the 0.4 mm width and selected minimum area keep their outlines. Closely spaced smaller roofs can share a printable block or join an adjacent ordinary roof where mapped streets, water and other buildings leave room. Changing the print width recalculates these groups. Model details reports how many footprints were grouped, joined or too small to place. Complex maps share a geometry budget based on footprint vertices. Coverage and measured heights vary by location.
 
 ## 4. Refine the preview
 
@@ -40,7 +40,7 @@ Set the finished print width, up to a **300 × 300 mm** footprint. **100% terrai
 
 ![Close-up of the Berlin city model with colored buildings, streets, parks and water in the 3D preview](docs/images/berlin-buildings.webp)
 
-Rivers follow the terrain. Each lake or reservoir stays level at its mapped elevation or an estimate from its shoreline. Identified seas and oceans use mean sea level. Colored features extend up to 1 mm into the ground. Measured building heights take priority. Where heights are missing, estimates vary with the building footprint and use. **Model details** shows what the model contains.
+Rivers follow the terrain. Each lake or reservoir stays level at its mapped elevation or an estimate from its shoreline. Identified seas and oceans use mean sea level. In the 3D preview and export, a narrow strip of terrain blends toward level water to reduce steps where elevation samples cross the shoreline. Colored features extend up to 1 mm into the ground. Measured building heights take priority. Where heights are missing, estimates vary with the building footprint and use. **Model details** shows what the model contains.
 
 ## 5. Export
 
@@ -61,10 +61,16 @@ Open **Export**, choose a format and use its download button. In 3D, **Prepare &
 
 ## If a layer is missing
 
-- **Provider timeout or rate limit.** Use **Retry map layers** for missing coverage, or **Retry OpenStreetMap details** for available building upgrades. Completed layers stay available. The export step warns about partial coverage and lets you download it.
+- **Provider timeout or rate limit.** Topomapper tries other OpenStreetMap mirrors for building footprints and landmark links. It also retries interrupted model downloads from the 3D Model Repository. A 3D map with Buildings enabled can use up to eight minutes, including preview preparation. Other maps keep their usual loading window. In dense areas Topomapper lists original OSM building IDs, skips duplicates, and fetches missing geometry in batches. If the survey pauses, **Continue loading original buildings** resumes the outstanding work. The loading details distinguish the number of OSM records checked from the buildings retained at print scale. Completed areas stay available while it checks gaps. Once loading finishes, use **Retry map layers** for missing coverage, or **Retry OpenStreetMap details** for another pass. The export step warns about partial coverage and lets you download it.
 - **Loading a whole city takes too long.** Turn off smaller streets or use a smaller selection for individual buildings. Zooming into an already generated preview only magnifies the map. Change the selected area and load again to request finer data.
-- **A landmark has an ordinary roof.** A detailed model requires a usable linked 3D asset. Otherwise Topomapper uses the mapped footprint and available height.
+- **A landmark has an ordinary roof.** In 3D mode, enable **Buildings**. Topomapper checks OSM model links and two location-based catalogs. Available printable models keep their modeled roofs, arches, towers and courtyards. A whole-city print can be too small to show a particular landmark. Select a smaller area for more detail. Where no usable model exists, the map uses the building footprint and available height.
 - **Need a different data service.** Open **Area → Data provider options** to configure a supported provider or your own endpoint. A commercial or private provider may require its own key.
+
+## Landmark models and credits
+
+The 3D preview and 3MF use the same landmark mesh. Model details show how many meshes made it into the print. Tall landmarks can be widened to the 0.4 mm minimum at city scale while keeping their scaled height. The map checks up to eight printable models per selection within its mesh and download budgets.
+
+The location index covers 576 building models from **Codriver / 9570-6198 Québec inc.** The app downloads the low-poly models for the selected area and adapts them for printing. The source models are © 2026 Codriver and contributors, licensed under CC BY 4.0. Geographic placement is © OpenStreetMap contributors (ODbL). Individual model credits are included in the 3MF. [Model library](https://3d-assets.codriver.io/) · [Source manifests and coordinates](https://github.com/codriver-io/codriver-3d-assets/tree/e9619339dd3d74d81cb87302e4692082e0c3dbff/public/models/buildings) · [Model license](https://creativecommons.org/licenses/by/4.0/) · [OpenStreetMap copyright](https://www.openstreetmap.org/copyright)
 
 ## Data and credits
 
