@@ -2,7 +2,7 @@ import polygonClipping from 'polygon-clipping';
 import {loadCityTiles} from './city-tiles.js';
 import {latitudeY} from './terrain.js';
 import {footprintBounds} from './footprint-index.js';
-import {footprintArea,prepareBuildingLod} from './buildings.js';
+import {footprintArea,prepareBuildingLod,limitCityFootprints} from './buildings.js';
 import {parseMapStage} from './map-parser.js';
 import {MIN_PRINT_WIDTH_MM} from './print-detail.js';
 
@@ -11,7 +11,7 @@ export function focusedBuildingTiles(state,buildings){
   const north=latitudeY(ne.lat),south=latitudeY(sw.lat);
   const cells=new Map();
   for(const building of buildings){
-    if(building.detailSource==='osm'||building.detailSource==='urban'||building.hide3d)continue;
+    if(building.landmarkModel||building.detailSource==='osm'||building.detailSource==='urban'||building.hide3d)continue;
     const {minX,minY,maxX,maxY}=footprintBounds(building);
     const x=(minX+maxX)/(2*state.wMm),y=(minY+maxY)/(2*state.hMm);
     if(!(x>=0&&x<1&&y>=0&&y<1))continue;
@@ -40,12 +40,20 @@ function referenceQuery(ids){
   return `[out:json][maxsize:33554432][timeout:18];(${clauses});out geom;`;
 }
 
-export async function loadExactCityBuildings(state,buildings,{lookup,loadTiles=loadCityTiles,signal,budget,progress=()=>{}}){
+export async function loadExactCityBuildings(state,buildings,{lookup,loadTiles=loadCityTiles,signal,budget,verify=true,progress=()=>{}}){
   const targetTiles=focusedBuildingTiles(state,buildings);
-  const known=new Set(buildings.filter(b=>b.detailSource==='osm').map(b=>b.id));
+  const known=new Set(buildings.filter(b=>b.landmarkModel||b.detailSource==='osm').map(b=>b.id));
   if(!targetTiles.length)return {footprints:[]};
   progress(`Finding OpenStreetMap references in ${targetTiles.length} focused building tiles`);
   const tiles=await loadTiles(state,{cityBuildings:true,targetTiles,signal,budget,progress});
+  // Retain printable footprints even if the OSM lookup is capped or the tile
+  // has no original ID. These tiles are already in memory for the ID check.
+  const vectors=limitCityFootprints(prepareBuildingLod(tiles.data.buildings.filter(b=>!b.hide3d),{
+    minArea:state.mapFeatures.buildings.minArea,minDimension:MIN_PRINT_WIDTH_MM,tolerance:.04,maxBuildings:900,spread:state
+  }).buildings,9000,900,state);
+  const missed=new Set(tiles.coverage?.missing);
+  const surveyedTiles=targetTiles.filter((_,i)=>!missed.has(i) && i<(tiles.coverage?.next??targetTiles.length));
+  if(!verify)return {footprints:[],vectors,source:tiles.source,surveyedTiles};
   const candidates=prepareBuildingLod(tiles.data.buildings.filter(b=>b.osmRef&&!known.has(b.osmRef)&&!b.hide3d),{
     minArea:state.mapFeatures.buildings.minArea,minDimension:MIN_PRINT_WIDTH_MM,tolerance:0,maxBuildings:240
   }).buildings;
@@ -71,7 +79,7 @@ export async function loadExactCityBuildings(state,buildings,{lookup,loadTiles=l
           if(area>=candidate.footprint*.6)footprints.push({...raw,detailSource:'osm'});
         }catch{ /* Keep the vector footprint if the original cannot be matched. */ }
       }
-    }catch(error){failures.push(error.message);}
+    }catch(error){failures.push(error.message);break;}
   }
-  return {footprints,warning:signal.aborted?'The mapped building reference check reached its time limit.':failures[0]};
+  return {footprints,vectors,source:tiles.source,surveyedTiles,warning:signal.aborted?'The mapped building reference check reached its time limit.':failures[0]};
 }

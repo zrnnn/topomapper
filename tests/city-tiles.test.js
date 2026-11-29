@@ -4,7 +4,7 @@ import {PbfWriter} from 'pbf';
 import {decodeCityTile,stitchTileWater} from '../src/lib/city-tiles.js';
 import {yLatitude} from '../src/lib/terrain.js';
 import {previewBuffers} from '../src/lib/preview-buffers.js';
-function polygonTile(rings,name='water',kind){
+function polygonTile(rings,name='water',kind,field='class'){
   const commands=[];let px=0,py=0;const zig=n=>n<0?-n*2-1:n*2;
   for(const ring of rings){
     commands.push(9,zig(ring[0][0]-px),zig(ring[0][1]-py));[px,py]=ring[0];
@@ -16,7 +16,7 @@ function polygonTile(rings,name='water',kind){
   pbf.writeMessage(3,(_unused,layer)=>{
     layer.writeStringField(1,name);layer.writeVarintField(5,4096);layer.writeVarintField(15,2);
     if(kind){
-      layer.writeStringField(3,'class');
+      layer.writeStringField(3,field);
       layer.writeMessage(4,(_unused,value)=>value.writeStringField(1,kind),null);
     }
     layer.writeMessage(2,(_unused,feature)=>{
@@ -54,6 +54,20 @@ test('Adjacent ocean tiles merge into one outline and keep dry islands',()=>{
   assert.equal(outer.length,5);
   assert.equal(island.length,5);
   assert.ok(outer.every(([x])=>x===0||x===100));
+});
+
+test('Vector river areas keep their profile and a Shortbread glacier is excluded from water',()=>{
+  const ring=[[[30,30],[4000,30],[4000,4000],[30,4000]]],tile={x:2,y:1,z:2};
+  const standard=decodeCityTile(polygonTile(ring,'water','river'),tile,state);
+  assert.equal(standard.data.waterAreas[0].waterProfile,'flowing');
+  const source={layers:{water_polygons:'water',ocean:'water'}};
+  for(const [layer,kind] of [['water_polygons','river'],['water_polygons','glacier'],['ocean',null]]){
+    const bytes=polygonTile(ring,layer,kind,'kind');
+    const result=decodeCityTile(bytes,tile,state,{source}).data.waterAreas;
+    if(kind==='river')assert.equal(result[0].waterProfile,'flowing');
+    else if(kind==='glacier')assert.equal(result.length,0);
+    else assert.equal(result[0].waterLevelM,0);
+  }
 });
 test('Worker preview packing retains triangle positions and finite colors',()=>{
   const result=previewBuffers({v:[[0,0,0],[1,0,0],[0,1,0]],t:[[0,1,2]],colors:['#ffffff']});
@@ -233,4 +247,24 @@ test('The first city batch covers every district and the full plan visits each f
   const district=t=>Math.floor((t.x-first.x)*4/(last.x-first.x+1))+4*Math.floor((t.y-first.y)*4/(last.y-first.y+1));
   assert.equal(new Set(plan.tiles.slice(0,32).map(district)).size,16);
   assert.deepEqual(adaptiveCityPlan(frame,meta,{buildings:'building'},false,true).tiles,plan.tiles);
+});
+
+test('Tiny mapped houses survive a city tile as a bounded printable group; 2D and exact-ID lookups keep their own policy',()=>{
+  const frame={...state,shape:'rect',outputMode:'3d',mapFeatures:{buildings:{minArea:.25}},
+    renderBbox:{sw:{lng:0,lat:yLatitude(.5)},ne:{lng:90,lat:yLatitude(.25)}}};
+  const tile={z:2,x:2,y:1};
+  const houses=[];
+  for(let row=0;row<4;row++)for(let col=0;col<4;col++){
+    const x=12+col*14,y=15+row*13;
+    houses.push([[x,y],[x+10,y],[x+10,y+8],[x,y+8]]);
+  }
+  const bytes=polygonTile(houses,'building');
+  const decode=(s,opt)=>decodeCityTile(bytes,tile,s,{cityBuildings:true,...opt}).data.buildings;
+  const groups=decode(frame,{});
+  assert.equal(groups.length,1);assert.equal(groups[0].members,16);
+  assert.equal(groups[0].height.source,'fallback');
+  assert.equal(groups[0].polygons[0][0].length,5);
+  assert.ok(groups[0].footprint<=16*10*8*(100/4096)**2+1e-6);
+  assert.deepEqual(decode({...frame,outputMode:'2d'},{}),[]);
+  assert.deepEqual(decode(frame,{exactRefs:true}),[]);
 });

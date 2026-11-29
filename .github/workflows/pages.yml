@@ -81,5 +81,5 @@ jobs:
           if gh release view "$tag" > /dev/null 2>&1; then
             test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
           else
-            gh release create "$tag" --target "$GITHUB_SHA" --title "Topomapper $version" --notes-file docs/RELEASE-REVIEW.md
+            gh release create "$tag" --target "$GITHUB_SHA" --title "Topomapper $version" --notes-file docs/release-notes.md
           fi

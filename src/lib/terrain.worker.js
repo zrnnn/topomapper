@@ -21,7 +21,7 @@ self.onmessage=async({data:{type,payload}})=>{
         }
         self.postMessage({progress});
       };
-      result=await loadMapLayers(payload.state,{...payload.options,progress:sendProgress,
+      result=await loadMapLayers(payload.state,{...payload.options,progress:sendProgress,buildingInventory:true,
         exactBuildingLoader:async (state,buildings,options)=>{
           const {loadExactCityBuildings}=await import('./osm-building-detail.js');
           return loadExactCityBuildings(state,buildings,options);

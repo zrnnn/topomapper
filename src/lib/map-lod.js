@@ -19,8 +19,8 @@ const spans=(ring,minSize,both)=>{
   const {minX,minY,maxX,maxY}=ringBounds(ring);
   return (both?Math.min:Math.max)(maxX-minX,maxY-minY)>=minSize;
 };
-const simplifyData=(data,tolerance,minBuildingArea,maxBuildings,minSize)=>{
-  const buildings=prepareBuildingLod(data.buildings,{minArea:minBuildingArea,minDimension:minSize,tolerance,maxBuildings}).buildings;
+const simplifyData=(data,tolerance,minBuildingArea,maxBuildings,minSize,spread)=>{
+  const buildings=prepareBuildingLod(data.buildings,{minArea:minBuildingArea,minDimension:minSize,tolerance,maxBuildings,spread}).buildings;
   const result={...data,buildings};
   for(const key of ['roadLines','waterLines'])result[key]=(data[key]||[]).map(line=>{
     const points=simplifyPolyline(roadPoints(line),tolerance);
@@ -35,12 +35,12 @@ const simplifyData=(data,tolerance,minBuildingArea,maxBuildings,minSize)=>{
   return result;
 };
 
-export function applyMapPointBudget(data,{maxPoints=80000,minBuildingArea=1.5,maxBuildings=2500,fitBuildings=false,fitOverlays=false,minSize=0}={}) {
+export function applyMapPointBudget(data,{maxPoints=80000,minBuildingArea=1.5,maxBuildings=2500,fitBuildings=false,fitOverlays=false,minSize=0,spread}={}) {
   const originalPoints=countMapPoints(data);
   let result=data,tolerance=Math.max(.04,minSize/2)/MAP_DETAIL_MULTIPLIER;
   const maxTolerance=fitBuildings?.2:1.28;
   for(;;){
-    result=simplifyData(data,tolerance,minBuildingArea,maxBuildings,minSize);
+    result=simplifyData(data,tolerance,minBuildingArea,maxBuildings,minSize,spread);
     if(countMapPoints(result)<=maxPoints || tolerance>=maxTolerance)break;
     tolerance=Math.min(maxTolerance,tolerance*2);
   }
@@ -72,7 +72,7 @@ export function applyMapPointBudget(data,{maxPoints=80000,minBuildingArea=1.5,ma
   let omittedForBudget=0;
   if(fitBuildings && countMapPoints(result)>maxPoints){
     const available=maxPoints-areaPoints(result)-linePoints(result);
-    const buildings=limitCityFootprints(result.buildings,available,maxBuildings);
+    const buildings=limitCityFootprints(result.buildings,available,maxBuildings,spread);
     omittedForBudget=result.buildings.length-buildings.length;
     result={...result,buildings};
   }

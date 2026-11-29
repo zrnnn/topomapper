@@ -72,7 +72,7 @@ export async function requestMapData(query,options={}){
   }
 }
 
-async function requestMapAttempt(query,{signal,progress=()=>{},fetchImpl=fetch,timeoutMs=MAP_REQUEST_TIMEOUT_MS,endpoints=MAP_PROVIDERS,preferLastSuccessful=true,budget,onBytes,onAccessDenied,firstResponseMs=FIRST_RESPONSE_MS,maxBytes}={}){
+async function requestMapAttempt(query,{signal,progress=()=>{},fetchImpl=fetch,timeoutMs=MAP_REQUEST_TIMEOUT_MS,endpoints=MAP_PROVIDERS,preferLastSuccessful=true,budget,onBytes,onAccessDenied,firstResponseMs=FIRST_RESPONSE_MS,maxBytes,decodeBytes}={}){
   if(preferLastSuccessful)endpoints=rankProviders(endpoints);
   const errors=[],retryEndpoints=[];
   for(let i=0;i<endpoints.length;i++){
@@ -116,9 +116,9 @@ async function requestMapAttempt(query,{signal,progress=()=>{},fetchImpl=fetch,t
             bytes = await readBounded(response,{maxBytes,budget,signal:controller.signal,
               onProgress:p=>progress(downloadDetail(endpoints[i],p))});
           }
-          const data = bytes ? JSON.parse(new TextDecoder().decode(bytes)) : await response.json();
+          const data = decodeBytes ? decodeBytes(bytes) : bytes ? JSON.parse(new TextDecoder().decode(bytes)) : await response.json();
           progress(`Checking map data from ${new URL(endpoints[i]).hostname}`);
-          if (!isCompleteMapResponse(data)) {
+          if (!decodeBytes && !isCompleteMapResponse(data)) {
             const reason = mapFailure(data?.remark);
             const messages = {quota:'API rate limit exceeded', timeout:'query timed out', size:'response exceeds size limit'};
             throw Object.assign(new Error(new URL(endpoints[i]).hostname + ': ' +

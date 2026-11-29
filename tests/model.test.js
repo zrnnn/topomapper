@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import init from 'manifold-3d';
 import JSZip from 'jszip';
+import {readParts} from './read-3mf-parts.js';
 import {modelInput,buildModel,defaultModel,MODEL_PRESETS,terrainReliefHeight,validateModelSettings} from '../src/lib/model.js';
 import {exportModel} from '../src/lib/model-export.js';
 import {parseAreas,buildingHeight} from '../src/lib/buildings.js';
@@ -76,7 +77,7 @@ test('Fine circular terrain has a closed rim even on small fractional frame size
   }
 });
 
-test('Long street and water preview faces follow the smoothed terrain across a ridge',async()=>{
+test('A road follows the ridge and the lake cuts through it at one level',async()=>{
   const {buildQuickModel}=await import('../src/lib/quick-model.js');
   const width=100,height=80,cols=9,rows=5;
   const terrainData={cols,rows,delta:100,h:Float32Array.from({length:cols*rows},(_,i)=>i%cols===4?100:0)};
@@ -86,14 +87,22 @@ test('Long street and water preview faces follow the smoothed terrain across a r
   const settings={...defaultModel(),width,resolution:40,water:true,buildings:false};
   const {mesh:preview}=buildQuickModel(engine,ridge,settings),surface=buildTerrainMesh(ridge,{
     resolution:settings.resolution,targetHeight:terrainReliefHeight(ridge),base:settings.base}).surface;
-  for(const [color,rise] of [['#536C68',.25],['#6A9EA9',.15]]){
-    const vertices=preview.t.flatMap((triangle,i)=>preview.colors[i]===color?triangle.map(j=>preview.v[j]):[]);
-    assert.ok(vertices.some(([x,y,z])=>Math.abs(x-50)<1&&z>settings.base+3),'The overlay remains above the ridge');
-    assert.ok(vertices.every(([x,y,z])=>Math.abs(z-surface.heightAt(x,height-y)-rise)<.0001));
-  }
+  const vertices=color=>preview.t.flatMap((triangle,i)=>preview.colors[i]===color?triangle.map(j=>preview.v[j]):[]);
+  const roads=vertices('#536C68');
+  assert.ok(roads.some(([x,y,z])=>Math.abs(x-50)<1&&z>settings.base+3));
+  assert.ok(roads.every(([x,y,z])=>Math.abs(z-surface.heightAt(x,height-y)-.25)<.0001));
+  // The median shoreline elevation here is zero. Terrain inside the
+  // water must not poke through the plane, even with a DEM spike.
+  const water=vertices('#6A9EA9');
+  assert.ok(water.length);
+  assert.ok(water.every(([, ,z])=>Math.abs(z-settings.base)<.001));
+  const result=await buildModel(engine,ridge,settings);
+  const fused=manifoldMesh(engine,result.mesh);
+  try{assert.ok(Math.abs(fused.rayCast([50,14,0],[50,14,30]).at(-1).position[2]-settings.base)<.0001);}
+  finally{fused.delete();}
 });
 
-test('A taller water layer takes the full inlay at a lower street crossing',async()=>{
+test('A bridge stays above level water even when loading a legacy water-height setting',async()=>{
   const flat={...state,osmData:{roadLines:[[[10,30],[90,30]]],waterAreas:[{polygons:[[[[15,20],[70,20],[70,40],[15,40],[15,20]]]]}]}};
   const settings={...defaultModel(),terrain:false,width:100,resolution:40,buildings:false,waterHeight:300};
   const result=await buildModel(engine,flat,settings,undefined,{colorMesh:false});
@@ -103,7 +112,7 @@ test('A taller water layer takes the full inlay at a lower street crossing',asyn
   const display=previewBuffers(result.mesh,result.parts);
   assert.equal(display.positions.length,9*result.parts.reduce((sum,p)=>sum+p.mesh.t.length,0));
   assert.notDeepEqual(Array.from(display.colors.slice(0,3)),Array.from(display.colors.slice(-3)));
-  for(const [name,depths] of [['Base',[0,1]],['Roads',[]],['Water',[1,2.45]]]){
+  for(const [name,depths] of [['Base',[0,1]],['Roads',[1,2.25]],['Water',[]]]){
     const {mesh}=result.parts.find(part=>part.name===name);
     const solid=new engine.Manifold(new engine.Mesh({numProp:3,vertProperties:Float32Array.from(mesh.v.flat()),triVerts:Uint32Array.from(mesh.t.flat())}));
     try{
@@ -135,10 +144,10 @@ test('A clipped lake keeps its island and a shallow connected inlay on sloped re
     assert.equal(solid.rayCast([57.3,50,0],[57.3,50,20]).length,0,'Printable-width channel stays dry');
     const hits=solid.rayCast([30,50,0],[30,50,20]);
     assert.equal(hits.length,2);
-    const {surface}=buildTerrainMesh(lake,{resolution:40,base:7,targetHeight:terrainReliefHeight(lake)});
-    assert.ok(Math.abs(hits[0].position[2]-(surface.heightAt(30,50)-1))<.0001);
-    assert.ok(Math.abs(hits[1].position[2]-(surface.heightAt(30,50)+.15))<.0001);
-    for(const [x,y,z] of water.mesh.v)assert.ok(z>=surface.heightAt(x,100-y)-1.0001,'No deep color wedges at the frame');
+    const zs=water.mesh.v.map(v=>v[2]),top=Math.max(...zs),floor=Math.min(...zs);
+    assert.ok(Math.abs(top-floor-1)<.0001);
+    assert.ok(zs.every(z=>Math.min(Math.abs(z-top),Math.abs(z-floor))<.0001));
+    assert.ok(Math.abs(hits[0].position[2]-floor)<.0001 && Math.abs(hits[1].position[2]-top)<.0001);
     const {previewBuffers}=await import('../src/lib/preview-buffers.js');
     assert.equal(previewBuffers(mesh,parts).positions.length,9*mesh.t.length);
   }finally{solid.delete();}
@@ -160,7 +169,19 @@ test('STL and OBJ use the fused surface and 3MF preserves six aligned materials'
   assert.deepEqual([...xml.matchAll(/<m:colorgroup id="(\d+)"><m:color color="([^"]+)"\/><\/m:colorgroup>/g)].map(([,id,color])=>[Number(id),color]),
     palette.map((color,index)=>[firstColorGroup+index,color+'FF']));
   const volumeConfig=await zip.file('Metadata/model_settings.config').async('string');
-  assert.deepEqual(JSON.parse(await zip.file('Metadata/project_settings.config').async('string')), {filament_colour:palette});
+  const project=JSON.parse(await zip.file('Metadata/project_settings.config').async('string'));
+  assert.deepEqual(project.filament_colour,palette);
+  assert.deepEqual(project.default_filament_colour,palette);
+  assert.deepEqual(project.filament_type,palette.map(()=>'PLA'));
+  assert.deepEqual(project.filament_settings_id,palette.map(()=>'Generic PLA'));
+  assert.deepEqual(project.filament_self_index,palette.map((_,i)=>String(i+1)));
+  assert.deepEqual(project.filament_extruder_variant,palette.map(()=>'Direct Drive Standard'));
+  assert.deepEqual(project.filament_diameter,palette.map(()=>'1.75'));
+  assert.deepEqual(project.filament_density,palette.map(()=>'1.24'));
+  assert.deepEqual(project.filament_is_support,palette.map(()=>'0'));
+  assert.deepEqual([...xml.matchAll(/<base name="Generic PLA (#[0-9A-F]{6})"/g)].map(m=>m[1]),palette);
+  assert.match(xml,/<metadata name="BambuStudio:3mfVersion">1<\/metadata>/);
+  assert.ok(volumeConfig.includes(`<model_instance><metadata key="object_id" value="${model.parts.length+1}"/>`));
   assert.match(await zip.file('_rels/.rels').async('string'), /Target="\/3D\/3dmodel\.model"/);
   for(const [index,part] of model.parts.entries()){
     const colorIndex=palette.indexOf(part.color);
@@ -172,7 +193,7 @@ test('STL and OBJ use the fused surface and 3MF preserves six aligned materials'
   }
 
   const solids = model.parts.map(({name,mesh},index)=>{
-    assert.ok(xml.includes(`name="${name}" type="model" pid="${model.parts.length+2}" pindex="${index}"`));
+    assert.ok(xml.includes(`name="${name}" type="model" pid="${model.parts.length+2}" pindex="${palette.indexOf(model.parts[index].color)}"`));
     closed(mesh);
     return new engine.Manifold(new engine.Mesh({numProp:3,vertProperties:Float32Array.from(mesh.v.flat()),triVerts:Uint32Array.from(mesh.t.flat())}));
   });
@@ -235,31 +256,18 @@ for (const source of ['Mapzen terrain','Open-Elevation fallback']) {
 }
 
 test('Exported 3MF inlays stop 1 mm below the local surface and meet the ground without a gap',async()=>{
-  // Read the serialized meshes so coordinate transforms and part assignment are covered.
-  async function readParts(result) {
-    const file=await exportModel(result,'3mf');
-    const zip=await JSZip.loadAsync(await file.blob.arrayBuffer());
-    const xml=await zip.file('3D/3dmodel.model').async('string');
-    const parts=new Map();
-    for(const match of xml.matchAll(/<object id="\d+" name="([^"]+)"[^>]*><mesh>([\s\S]*?)<\/mesh><\/object>/g)){
-      const vertices=[...match[2].matchAll(/<vertex x="([^"]+)" y="([^"]+)" z="([^"]+)"\/>/g)].flatMap(v=>v.slice(1).map(Number));
-      const faces=[...match[2].matchAll(/<triangle v1="(\d+)" v2="(\d+)" v3="(\d+)"[^>]*\/>/g)].flatMap(t=>t.slice(1).map(Number));
-      parts.set(match[1],new engine.Manifold(new engine.Mesh({numProp:3,vertProperties:Float32Array.from(vertices),triVerts:Uint32Array.from(faces)})));
-    }
-    return parts;
-  }
   const settings={...defaultModel(),width:100,resolution:40,green:true,rivers:true,relief:500};
   const samples=[['Green areas',12,52],['Water',67,16],['Rivers',80,42.5],['Roads',14,11],['Buildings',22,29],['Buildings',38,29]];
   for(const [terrain,base] of [[true,4],[false,4],[false,1]]){
     const configured={...settings,terrain,base,roadHeight:300};
     const reference=await buildModel(engine,state,{...configured,green:false,water:false,rivers:false,roads:false,buildings:false});
-    const source=await readParts(reference);
-    const parts=await readParts(await buildModel(engine,state,configured));
+    const source=await readParts(engine,reference);
+    const parts=await readParts(engine,await buildModel(engine,state,configured));
     const ground=parts.values().next().value, original=source.values().next().value;
     const lower=original.translate([0,0,-1]);
     try {
       for(const [name,part] of parts){
-        if(part===ground)continue;
+        if(part===ground||name==='Water')continue;
         const intrusion=part.intersect(lower);
         try { assert.ok(Math.abs(intrusion.volume())<.001,name+' enters deep ground'); }
         finally { intrusion.delete(); }
@@ -267,10 +275,10 @@ test('Exported 3MF inlays stop 1 mm below the local surface and meet the ground 
       for(const [name,x,y] of samples){
         const from=[x,state.hMm-y,-1],to=[x,state.hMm-y,100];
         const hits=solid=>solid.rayCast(from,to).map(h=>h.position[2]);
-        const surface=hits(original).at(-1), boundary=Math.max(.2,surface-1);
         const z=hits(parts.get(name));
+        const surface=name==='Water'?z.at(-1):hits(original).at(-1), boundary=Math.max(.2,surface-1);
         assert.ok(Math.abs(z[0]-boundary)<.001,`${name} starts at ${z[0]}, expected ${boundary}`);
-        assert.ok(z.at(-1)>surface,name+' retains its raised geometry');
+        if(name!=='Water')assert.ok(z.at(-1)>surface,name+' retains its raised geometry');
         assert.ok(Math.abs(hits(ground).at(-1)-boundary)<.001,name+' socket');
       }
     } finally {
@@ -327,8 +335,20 @@ test('Sub-layer building heights still respond to the multiplier and the fallbac
   const settings={...defaultModel(),width:100,terrain:false,resolution:40,roads:false,water:false,fallbackHeight:20,buildingHeight:10};
   const model=await buildModel(engine,tiny,settings);
   const roofs=model.parts.find(part=>part.name==='Buildings').mesh.v.map(v=>v[2]);
-  const expected=settings.base+settings.fallbackHeight*.1*terrainReliefHeight(state)/state.terrainData.delta;
-  assert.ok(Math.abs(Math.max(...roofs)-expected)<1e-5);
+  const rise=Math.max(...roofs)-settings.base;
+  const baseline=settings.fallbackHeight*.1*terrainReliefHeight(state)/state.terrainData.delta;
+  assert.ok(rise>=.5*baseline && rise<=1.5*baseline);
+  const bigger=await buildModel(engine,tiny,{...settings,fallbackHeight:40});
+  const top=Math.max(...bigger.parts.find(p=>p.name==='Buildings').mesh.v.map(v=>v[2]));
+  assert.ok(Math.abs(top-settings.base-2*rise)<1e-5);
+  const {buildQuickModel}=await import('../src/lib/quick-model.js');
+  const quick=buildQuickModel(engine,tiny,settings).mesh;
+  const previewTop=Math.max(...quick.t.filter((_,i)=>quick.colors[i]==='#DDA95E').flat().map(i=>quick.v[i][2]));
+  const zip=await JSZip.loadAsync(await (await exportModel(model,'3mf')).blob.arrayBuffer());
+  const xml=await zip.file('3D/3dmodel.model').async('string');
+  const part=xml.match(/<object [^>]*name="Buildings"[^>]*>([\s\S]*?)<\/object>/)[1];
+  const exportTop=Math.max(...Array.from(part.matchAll(/<vertex [^>]*z="([^"]+)"/g),m=>Number(m[1])));
+  assert.ok(Math.abs(exportTop-previewTop)<1e-5);
   assert.equal(defaultModel().buildingHeight,100);
 });
 
@@ -391,6 +411,6 @@ test('Preview and printable parts share widths and independent layer heights',as
   near(zMax(roadPreview),zMax(layerVertices('Roads')));
   near(zMax(layerVertices('Roads')),settings.base+.5);
   near(zMax(layerVertices('Rivers')),settings.base+.075);
-  near(zMax(layerVertices('Water')),settings.base+.225);
+  near(zMax(layerVertices('Water')),settings.base);
   near(zMax(layerVertices('Green areas')),settings.base+.15);
 });

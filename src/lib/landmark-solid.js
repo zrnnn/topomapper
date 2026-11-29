@@ -1,13 +1,13 @@
 // Models authored for a screen can have cracks and intersecting surfaces.
 // Sample those surfaces on a small grid, fill enclosed space, and reconstruct
 // a closed solid. Use the original mesh whenever it already forms a solid.
-function sampleSolid(engine,vertices,triangles){
+function sampleSolid(engine,vertices,triangles,resolution){
   const min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infinity,-Infinity];
   for(const point of vertices)for(let axis=0;axis<3;axis++){
     min[axis]=Math.min(min[axis],point[axis]);
     max[axis]=Math.max(max[axis],point[axis]);
   }
-  const step=Math.max(...max.map((n,i)=>n-min[i]))/56;
+  const step=Math.max(...max.map((n,i)=>n-min[i]))/resolution;
   if(!(step>0))throw new Error('The landmark mesh is flat');
   const start=min.map(n=>n-2*step);
   const [nx,ny,nz]=max.map((n,i)=>Math.ceil((n-start[i])/step)+3);
@@ -23,7 +23,7 @@ function sampleSolid(engine,vertices,triangles){
   for(const triangle of triangles){
     const pending=[triangle.map(i=>vertices[i])];
     while(pending.length){
-      if(++visits>900000)throw new Error('Landmark repair exceeds the print detail budget');
+      if(++visits>900000)return null;
       const piece=pending.pop(),[a,b,c]=piece;
       const edges=[distance(a,b),distance(b,c),distance(c,a)];
       const longest=Math.max(...edges);
@@ -67,7 +67,10 @@ export function printableLandmark(engine,v,t,maxTriangles){
     if(!solid || solid.status()!=='NoError'||!(solid.volume()>0)){
       solid?.delete();
       solid=undefined;
-      solid=sampleSolid(engine,v,t);
+      // Large architectural models can exceed the sampling budget at full
+      // resolution. Try one coarser closed reconstruction before the footprint.
+      solid=sampleSolid(engine,v,t,56)??sampleSolid(engine,v,t,28);
+      if(!solid)throw new Error('Landmark repair exceeds the print detail budget');
       reconstructed=true;
     }
     if(solid.status()!=='NoError'||!(solid.volume()>0))throw new Error('The landmark could not be made into a closed solid');

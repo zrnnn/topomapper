@@ -1,5 +1,12 @@
+// Bound the preview bitmap on high-density and ultrawide displays. PNG
+// exports use their own physical size and resolution.
+export function previewSize(width,height){
+  const scale=Math.min(2,8192/Math.max(width,height),Math.sqrt(8388608/(width*height)));
+  return [Math.max(1,Math.floor(width*scale)),Math.max(1,Math.floor(height*scale))];
+}
+
 export function createCanvasPreview(container,{onStart=()=>{},onReady=()=>{},onError=()=>{}}={}){
-  let revision=0,markup='',lastKey='',disposed=false,timer,stopDraw;
+  let revision=0,markup='',drawnMarkup=null,disposed=false,timer,stopDraw;
   function cancel(){revision++;clearTimeout(timer);stopDraw?.();stopDraw=null;}
   const canvas=document.createElement('canvas');
   canvas.setAttribute('role','img');canvas.setAttribute('aria-label','Map preview. Drag to move; use the wheel or zoom buttons to zoom.');
@@ -7,8 +14,8 @@ export function createCanvasPreview(container,{onStart=()=>{},onReady=()=>{},onE
     stopDraw?.();stopDraw=null;
     const generation=++revision;
     if(disposed||!markup||!container.clientWidth||!container.clientHeight)return;
-    const width=Math.max(1,Math.round(container.clientWidth*2)),height=Math.max(1,Math.round(container.clientHeight*2));
-    const key=width+':'+height+':'+markup;if(key===lastKey){onReady();return;}
+    const [width,height]=previewSize(container.clientWidth,container.clientHeight);
+    if(markup===drawnMarkup && canvas.width===width && canvas.height===height && canvas.parentNode===container){onReady();return;}
     onStart();
     const svg=markup.replace(/width="[^"]+"/,`width="${width}"`).replace(/height="[^"]+"/,`height="${height}"`);
     const url=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'})),image=new Image();
@@ -25,7 +32,7 @@ export function createCanvasPreview(container,{onStart=()=>{},onReady=()=>{},onE
       canvas.width=width;canvas.height=height;
       canvas.getContext('2d').drawImage(image,0,0,width,height);
       if(canvas.parentNode!==container)container.replaceChildren(canvas);
-      lastKey=key;onReady();
+      drawnMarkup=markup;onReady();
     }catch(error){if(!disposed&&generation===revision)onError(error);}
     finally{if(generation===revision)stopDraw=null;clearTimeout(decodeTimer);image.onload=null;image.onerror=null;URL.revokeObjectURL(url);}
   }

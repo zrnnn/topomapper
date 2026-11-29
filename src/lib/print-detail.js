@@ -1,7 +1,11 @@
+import {boxRing,facadeFrame} from './building-shapes.js';
 import {ringBounds} from './geometry.js';
 import {isMinorRoad,roadClassScale} from './road-style.js';
 import {MAP_DETAIL_MULTIPLIER} from './area-plan.js';
+import {hasHeightEvidence} from './estimated-height.js';
 
+export const MAX_NEIGHBORHOOD_GROUPS=2200;
+export const MAX_NEIGHBORHOOD_BLOCKS=4200;
 export const MIN_PRINT_WIDTH_MM=.4;
 
 export function metresPerPrintMm(bounds, width) {
@@ -43,12 +47,13 @@ export function aggregateBuildingBlocks(buildings,{blockSize,minDimension}) {
   const buckets=new Map(), kept=[];
   for(const building of buildings){
     const polygon=building.polygons[0];
-    if(building.landmark || building.part || building.height?.metres>=45 || building.polygons.length!==1 || polygon.length!==1){
+    if(building.members || building.landmarkModel || building.detailSource==='osm' || building.hide3d || building.landmark || building.part || building.height?.metres>=45 || building.polygons.length!==1 || polygon.length!==1){
       kept.push(building);continue;
     }
     const {minX,minY,maxX,maxY}=ringBounds(polygon[0]);
     const width=maxX-minX,height=maxY-minY;
-    if(Math.max(width,height)>blockSize*.66 || Math.floor(minX/blockSize)!==Math.floor(maxX/blockSize) ||
+    const local=ringBounds(polygon[0].map(facadeFrame(polygon[0]).local));
+    if(Math.min(local.maxX-local.minX,local.maxY-local.minY)>=minDimension || Math.max(width,height)>blockSize*.66 || Math.floor(minX/blockSize)!==Math.floor(maxX/blockSize) ||
         Math.floor(minY/blockSize)!==Math.floor(maxY/blockSize)){
       kept.push(building);continue;
     }
@@ -57,18 +62,31 @@ export function aggregateBuildingBlocks(buildings,{blockSize,minDimension}) {
     buckets.get(key).push({building,minX,minY,maxX,maxY});
   }
   for(const group of buckets.values()){
-    const left=Math.min(...group.map(b=>b.minX)),right=Math.max(...group.map(b=>b.maxX));
-    const top=Math.min(...group.map(b=>b.minY)),bottom=Math.max(...group.map(b=>b.maxY));
+    if(group.length<3){kept.push(...group.map(b=>b.building));continue;}
+    const reference=group.reduce((a,b)=>a.building.footprint>=b.building.footprint?a:b).building;
+    const frame=facadeFrame(reference.polygons[0][0]);
+    const boxes=group.map(({building})=>ringBounds(building.polygons[0][0].map(frame.local)));
+    const left=Math.min(...boxes.map(b=>b.minX)),right=Math.max(...boxes.map(b=>b.maxX));
+    const top=Math.min(...boxes.map(b=>b.minY)),bottom=Math.max(...boxes.map(b=>b.maxY));
     const area=(right-left)*(bottom-top);
     const built=group.reduce((sum,b)=>sum+b.building.footprint,0);
-    if(group.length<3 || area<=0 || built<area*.42 || Math.min(right-left,bottom-top)<minDimension){
+    const hasGap=(min,max)=>{
+      let edge=-Infinity;
+      for(const box of [...boxes].sort((a,b)=>a[min]-b[min])){
+        if(Number.isFinite(edge)&&box[min]-edge>=minDimension*.75)return true;
+        edge=Math.max(edge,box[max]);
+      }
+      return false;
+    };
+    if(area<=0 || built<area*.65 || Math.min(right-left,bottom-top)<minDimension || hasGap('minX','maxX') || hasGap('minY','maxY')){
       kept.push(...group.map(b=>b.building));continue;
     }
-    const heights=group.map(b=>b.building.height?.metres||9).sort((a,b)=>a-b);
+    const heights=group.map(b=>b.building.height).filter(hasHeightEvidence).map(h=>h.metres).sort((a,b)=>a-b);
+    const memberId=group.map(b=>String(b.building.id)).sort()[0];
     kept.push({
-      id:'block/'+group[0].building.id,name:'Generalized building block',members:group.length,
-      polygons:[[[[left,top],[right,top],[right,bottom],[left,bottom],[left,top]]]],
-      footprint:area,height:{metres:heights[Math.floor(heights.length/2)],estimated:true,source:'block'}
+      id:'block/'+memberId,name:'Generalized building block',detailSource:'vector',vectorRectangle:true,members:group.length,
+      polygons:[[boxRing(left,top,right,bottom).map(frame.world)]],
+      footprint:area,height:heights.length?{metres:heights[Math.floor(heights.length/2)],estimated:true,source:'block'}:{metres:9,estimated:true,source:'fallback'}
     });
   }
   return kept;

@@ -3,9 +3,9 @@ import {metresPerPrintMm,MIN_PRINT_WIDTH_MM} from './print-detail.js';
 
 export const LAYER_CHOICES=[
   ['terrain','Terrain relief','Elevation, shading and contour lines'],
-  ['water','Water areas','Lakes, reservoirs and coastlines'],
+  ['water','Water areas','Lakes, wide river surfaces and coastal water'],
   ['green','Green areas','Forests, parks and grassland'],
-  ['rivers','Rivers','Rivers, streams and canals'],
+  ['rivers','Rivers','Centerlines of rivers, streams and canals'],
   ['roads','Roads','Major roads and connecting streets'],
   ['minorRoads','Smaller streets','Residential and service roads'],
   ['buildings','Buildings','Footprints, raised buildings and linked 3D landmarks'],

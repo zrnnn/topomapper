@@ -308,9 +308,12 @@ try {
       assert.ok(file.equals(second),'The download link should reuse the generated file');
       const zip = await JSZip.loadAsync(file);
       const names = await zip.file('Metadata/model_settings.config').async('string');
-      assert.deepEqual(JSON.parse(await zip.file('Metadata/project_settings.config').async('string')), {
-        filament_colour:customColors.map(([, ,color])=>color.toUpperCase())
-      });
+      const project=JSON.parse(await zip.file('Metadata/project_settings.config').async('string'));
+      const palette=customColors.map(([, ,color])=>color.toUpperCase());
+      assert.deepEqual(project.filament_colour,palette);
+      assert.deepEqual(project.default_filament_colour,palette);
+      assert.deepEqual(project.filament_type,palette.map(()=>'PLA'));
+      assert.deepEqual(project.filament_settings_id,palette.map(()=>'Generic PLA'));
       const xml = await zip.file('3D/3dmodel.model').async('string');
       // Resolve the color by mesh ID, so a correct palette attached to the
       // wrong layer still fails the check.
@@ -322,7 +325,7 @@ try {
         assert.ok(objects.has(name),name);
         const {id,defaultIndex,mesh}=objects.get(name);
         const rgba=color.toUpperCase()+'FF';
-        assert.deepEqual(materials[Number(defaultIndex)].slice(1),[name,rgba]);
+        assert.deepEqual(materials[Number(defaultIndex)].slice(1),[`Generic PLA ${color.toUpperCase()}`,rgba]);
         const faces=[...mesh.matchAll(/<triangle [^>]+ pid="(\d+)" p1="(\d+)"/g)];
         assert.ok(faces.length&&faces.every(([,group,property])=>groups.get(group)===rgba&&property==='0'),name);
         assert.ok(names.includes(`<part id="${id}" subtype="normal_part"><metadata key="name" value="${name}"/><metadata key="extruder" value="${index+1}"/>`));

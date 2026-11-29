@@ -54,7 +54,7 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
     downloadLink.hidden=true;
   }
   const formatHelp={
-    '3mf':'3MF includes the chosen colors and named filament assignments. Open it as a project in OrcaSlicer, or match the colors in Bambu Studio’s import dialog.',
+    '3mf':'Open the 3MF as a project in Bambu Studio or OrcaSlicer. Each map color has a Generic PLA slot. Choose your printer and match the slots to your spools before printing.',
     'stl':'Choose STL for a single fused mesh. The file contains geometry only.',
     'obj':'Choose OBJ for a single fused mesh to open in a 3D editor.'
   };

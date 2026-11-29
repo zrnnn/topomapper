@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import init from 'manifold-3d';
 import JSZip from 'jszip';
-import {decodeLandmarkMesh,loadLandmarkModels} from '../src/lib/landmark-models.js';
+import {decodeLandmarkMesh,loadLandmarkModels,landmarkQuery} from '../src/lib/landmark-models.js';
+import {splitArea} from '../src/lib/area-plan.js';
 import {loadMapLayers} from '../src/lib/map-pipeline.js';
 import {buildModel,defaultModel} from '../src/lib/model.js';
 import {buildQuickModel} from '../src/lib/quick-model.js';
@@ -38,28 +39,85 @@ test('An open landmark surface is reconstructed as a closed printable mesh',asyn
   try{assert.equal(solid.status(),'NoError');assert.ok(solid.volume()>0);}finally{solid.delete();}
 });
 
-test('Whole-city landmark size and gateway failures retry the city center',async()=>{
-  const city={...state,renderBbox:{sw:{lat:52.34,lng:13.09},ne:{lat:52.68,lng:13.76}}};
-  for(const rejection of ['Response exceeds size limit','Mirror: HTTP 504']){
+const berlin={...state,renderBbox:{sw:{lat:52.338,lng:13.088},ne:{lat:52.676,lng:13.762}}};
+const whole=landmarkQuery(berlin.renderBbox);
+const quarters=splitArea(berlin.renderBbox,4);
+const findLinks=(lookup,extra={})=>loadLandmarkModels(berlin,{
+  signal:new AbortController().signal,budget:{bytes:0,maxBytes:32768},lookup,...extra
+});
+
+test('Berlin citywide size limits and gateway timeouts cover all four quadrants',async()=>{
+  for(const failure of ['response exceeds size limit','mirror: HTTP 504']){
     const queries=[];
-    const result=await loadLandmarkModels(city,{
-      signal:new AbortController().signal,budget:{bytes:0,maxBytes:1024},
-      lookup:async(query,_signal,_progress,options)=>{
-        queries.push(query);
-        if(queries.length===1){
-          assert.equal(options.retryTransient,true);
-          throw new Error(rejection);
-        }
-        assert.equal(options.retryTransient,false);
-        return {elements:[]};
-      }
+    const result=await findLinks(async query=>{
+      queries.push(query);
+      if(query===whole)throw new Error(failure);
+      return {elements:[]};
     });
-    assert.equal(queries.length,2);
-    assert.match(queries[0],/52\.34,13\.09,52\.68,13\.76/);
-    assert.doesNotMatch(queries[1],/52\.34,13\.09,52\.68,13\.76/);
-    assert.equal(result.retryable,true);
-    assert.match(result.warnings[0],/city center/);
+    assert.deepEqual(queries,[whole,...quarters.map(landmarkQuery)]);
+    assert.deepEqual(result.coverage,{percent:100,found:0});
+    assert.equal(result.retryable,false);
+    assert.deepEqual(result.warnings,[]);
   }
+});
+
+test('Only the dense quadrant is split again; retry visits only its missing leaf and preserves the model',async()=>{
+  const dense=landmarkQuery(quarters[3]),leaves=splitArea(quarters[3],4).map(landmarkQuery);
+  // A feature on a section boundary can be returned by both neighbors.
+  const link={type:'node',id:100,tags:{'3dmr':'9300002',name:'Boundary landmark',height:'300'},lat:52.43,lon:13.425};
+  const requested=[];
+  let downloads=0;
+  const resources={getEngine:()=>engine,fetchImpl:async()=>{downloads++;return new Response(pyramidGlb());}};
+  const first=await findLinks(async query=>{
+    requested.push(query);
+    if(query===whole||query===dense)throw Error('Overpass query timed out');
+    if(query===leaves[0])throw Error('No response from provider');
+    return {elements:quarters.slice(0,2).map(landmarkQuery).includes(query)?[link]:[]};
+  },resources);
+  assert.deepEqual(requested,[whole,...quarters.map(landmarkQuery),...leaves]);
+  assert.equal(first.coverage.percent,93);
+  assert.equal(first.coverage.found,1);
+  assert.equal(first.models.length,1);
+  assert.equal(first.retryable,true);
+  assert.match(first.warnings[0],/93%.*No response.*Retry/);
+  const retried=[];
+  const second=await findLinks(async query=>{
+    retried.push(query);return {elements:[]};
+  },{...resources,previous:structuredClone(first.coverage)});
+  assert.deepEqual(retried,[leaves[0]]);
+  assert.deepEqual(second.coverage,{percent:100,found:1});
+  assert.equal(second.models[0].id,'node/100');
+  assert.equal(downloads,1);
+});
+
+test('Quotas, exhausted byte budgets and transport outages do not trigger subdivisions',async()=>{
+  for(const error of [Error('HTTP 429 rate limit exceeded'),Error('Map download budget reached'),Object.assign(Error('response exceeds the data budget'),{code:'size',splitRecommended:false}),Object.assign(Error('request timed out'),{code:'timeout',splitRecommended:false}),Error('HTTP 502')]){
+    let requests=0;
+    const result=await findLinks(async()=>{requests++;throw error;});
+    assert.equal(requests,1);
+    assert.equal(result.coverage.percent,0);
+    assert.equal(result.retryable,true);
+    assert.ok(result.warnings[0].includes(error.message));
+  }
+});
+
+test('Subdivision stays bounded, cancellation retains outstanding sections, and a new frame starts fresh',async()=>{
+  let count=0;
+  const limited=await findLinks(async()=>{count++;throw Error('response exceeds size limit');});
+  assert.equal(count,21);
+  assert.equal(limited.coverage.pending.length,64);
+  assert.equal(limited.coverage.percent,0);
+  assert.match(limited.warnings[0],/request limit/);
+  const controller=new AbortController();
+  const cancelled=await findLinks(async()=>{
+    controller.abort();throw controller.signal.reason;
+  },{signal:controller.signal});
+  assert.equal(cancelled.coverage.pending.length,1);
+  let query;
+  const next=await loadLandmarkModels(state,{previous:limited.coverage,signal:new AbortController().signal,
+    budget:{bytes:0,maxBytes:1024},lookup:async q=>{query=q;return {elements:[]};}});
+  assert.equal(query,landmarkQuery(state.renderBbox));
+  assert.deepEqual(next.coverage,{percent:100,found:0});
 });
 
 test('OSM-linked geometry replaces its footprint in 3D and carries source credits into exports',async()=>{

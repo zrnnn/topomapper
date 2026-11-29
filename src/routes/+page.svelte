@@ -1,5 +1,6 @@
 <script>
   import { onMount } from 'svelte';
+  import {version} from '../../package.json';
   import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
@@ -70,6 +71,8 @@
 
 <svelte:head>
   <title>Topomapper</title>
+  <meta name="application-version" content={version} />
+  <meta name="description" content="Create a 2D map for printing, plotting or laser cutting, or a color 3D terrain model with buildings, roads and water." />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700&family=DM+Sans:wght@400;500;600;700;800&display=swap" />
 </svelte:head>
 
@@ -79,7 +82,7 @@
     <img class="brand-icon" src={base+'/favicon.svg'} alt="" width="38" height="38" />
     <span class="brand-wordmark">Topomapper</span>
   </a>
-  <a class="studio-help" href="https://github.com/zrnnn/topomapper#readme" target="_blank" rel="noopener noreferrer">
+  <a class="studio-help" title={`Topomapper ${version} user guide`} href="https://github.com/zrnnn/topomapper#readme" target="_blank" rel="noopener noreferrer">
     <BookOpen size={17} aria-hidden="true" /><span>User guide</span>
   </a>
 </header>
@@ -502,11 +505,11 @@
                   <button class="layer-move" data-move="down" data-tooltip="Move the layer behind the next one." aria-label="Move layer down">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18l6-6H6z"/></svg>
                   </button>
-                  <button type="button" role="switch" aria-checked="false" aria-label="water Area" class="ios-switch" id="waterAreaToggle"></button>
+                  <button type="button" role="switch" aria-checked="false" aria-label="Water areas" class="ios-switch" id="waterAreaToggle"></button>
                 </div>
               </div>
               <div class="layer-body">
-                <p class="control-help">Includes lakes, reservoirs, ponds, bays, and coastal sea where a coastline crosses the selected frame.</p>
+                <p class="control-help">Shows mapped water surfaces, including lakes, wide rivers and coastal water. Use Rivers for stream and channel lines.</p>
                 <div class="cust-row"><span style="margin:0" class="ui-label">Fill</span><div class="color-dot" id="waterAreaColorDot" style="background:#7DB5D3"><input type="color" id="waterAreaColor" value="#7DB5D3"></div></div>
                 <div class="cust-row"><span style="margin:0" class="ui-label">Opacity (%)</span><input type="range" id="waterAreaOpacity" min="0" max="100" step="1" value="45"><span id="waterAreaOpacityVal" style="font-size:11px;width:46px;text-align:right;">45%</span></div>
               </div>
@@ -663,7 +666,8 @@
           </section>
           <details class="model-advanced"><summary>Advanced model settings</summary>
             <div class="model-scale-control"><label class="ui-label" for="model-base">Base thickness</label><output id="model-base-value" for="model-base">2 mm</output><input id="model-base" type="range" min="1" max="10" step="0.5" value="2" data-unit=" mm"></div>
-            <label class="ui-label" for="model-fallbackHeight">Missing building height (metres)</label><input id="model-fallbackHeight" type="number" min="1" max="100" value="9">
+            <label class="ui-label" for="model-fallbackHeight">Typical building height (metres)</label><input id="model-fallbackHeight" type="number" min="1" max="100" value="9" aria-describedby="estimated-height-help">
+            <p id="estimated-height-help" class="control-help">When height data is missing, estimates range from 50% to 150% of this value. City maps use a minimum printable height.</p>
             <label class="ui-label" for="model-minBuildingArea">Minimum building footprint (mm²)</label><input id="model-minBuildingArea" type="number" min="0" max="20" step="0.01" value="0.8">
           </details>
           <div class="model-actions">

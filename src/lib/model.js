@@ -1,12 +1,13 @@
 import {MAX_PRINT_MM,MAX_MODEL_LINE_POINTS,maxModelWidth} from './area-plan.js';
-import {buildTerrainMesh,terrainBand,manifoldMesh,ULTRA_MESH_RESOLUTION} from './mesh.js';
+import {manifoldMesh,ULTRA_MESH_RESOLUTION} from './mesh.js';
+import {modelTerrain,waterFootprint} from './water-surface.js';
 import {repairMeshSeams} from './mesh-seams.js';
 import {buildBuildingMeshes} from './building-mesh.js';
 import {clipBuildings,prepareBuildingLod,separateBuildingParts} from './buildings.js';
 import {createGeometry,ringBounds} from './geometry.js';
 import {batchProgress} from './operation-status.js';
 import {lineRings,roadPoints} from './road-style.js';
-import {metresPerPrintMm,printDetail,printedLineWidth,MIN_PRINT_WIDTH_MM} from './print-detail.js';
+import {metresPerPrintMm,printDetail,printedLineWidth,MIN_PRINT_WIDTH_MM,MAX_NEIGHBORHOOD_BLOCKS} from './print-detail.js';
 
 export const MATERIAL_INLAY_MM = 1;
 export const BOTTOM_SKIN_MM = 0.2;
@@ -15,7 +16,7 @@ export const MODEL_LAYERS = {
   terrain:{label:'Terrain relief',color:'#D4D6C8',help:'100% preserves the terrain’s real proportions.',controls:[['relief','Vertical scale',10,500]]},
   buildings:{label:'Buildings',color:'#DDA95E',help:'Scales mapped or estimated heights. At 100%, low buildings are raised slightly above the default street relief.',controls:[['buildingHeight','Height',10,1000]]},
   roads:{label:'Streets',color:'#536C68',help:'Widths follow the map scale and road class. Printed lines are at least 0.4 mm wide. Tunnels and local streets too narrow for wide maps are omitted.',controls:[['roadWidth','Width',10,300],['roadHeight','Raise above terrain',10,300]]},
-  water:{label:'Water areas',color:'#6A9EA9',help:'Changes the surface height of lakes and seas.',controls:[['waterHeight','Raise above terrain',10,300]]},
+  water:{label:'Water areas',color:'#6A9EA9',help:'Wide rivers follow the terrain. Each lake uses its mapped or estimated shoreline level. Seas and oceans use mean sea level.',controls:[]},
   green:{label:'Green areas',color:'#91AA85',help:'Changes the surface height of parks and other green areas.',controls:[['greenHeight','Raise above terrain',10,300]]},
   rivers:{label:'Rivers',color:'#6A9EA9',help:'Widths follow the map scale, with a 0.4 mm minimum for printed lines. Culverts are omitted.',controls:[['riverWidth','Width',10,300],['riverHeight','Raise above terrain',10,300]]}
 };
@@ -29,14 +30,14 @@ export const MODEL_SCALES=Object.fromEntries(layerControls.map(([key])=>[key,100
 const DEFAULT_STREET_RISE_MM=.5;
 export const MODEL_SURFACES = [
   {key:'green',name:'Green areas',height:'greenHeight',rise:.3},
-  {key:'water',name:'Water',height:'waterHeight',rise:.3},
+  {key:'water',name:'Water',rise:0},
   {key:'rivers',name:'Rivers',height:'riverHeight',rise:.3,linear:true},
   {key:'roads',name:'Roads',height:'roadHeight',rise:DEFAULT_STREET_RISE_MM,linear:true}
 ];
 
 export const MODEL_PRESETS = {
   overview:{name:'City overview',description:'Whole-city relief with larger buildings. Draft mesh; streets off for faster modeling.',terrain:true,buildings:true,roads:false,water:true,green:false,rivers:false,resolution:40,minBuildingArea:.25},
-  landscape:{name:'Landscape model',description:'Relief with buildings, streets and embossed water.',terrain:true,buildings:true,roads:true,water:true,green:false,rivers:false},
+  landscape:{name:'Landscape model',description:'Terrain relief with buildings, streets and water areas.',terrain:true,buildings:true,roads:true,water:true,green:false,rivers:false},
   city:{name:'City block',description:'A flat architectural base with buildings and street context.',terrain:false,buildings:true,roads:true,water:true,green:true,rivers:false},
   relief:{name:'Terrain study',description:'Terrain relief at Ultra quality.',terrain:true,buildings:false,roads:false,water:false,green:false,rivers:false,resolution:ULTRA_MESH_RESOLUTION}
 };
@@ -83,7 +84,7 @@ export function modelInput(state, settings) {
   const areas=records=>filterMinDimension(clipBuildings(scaleRecords(records,scale),shape),MIN_PRINT_WIDTH_MM);
   let clippedFootprintIssues=0;
   const buildings=settings.buildings?clipBuildings(scaleRecords(state.osmData?.buildings?.filter(b=>!b.hide3d),scale),shape,()=>clippedFootprintIssues++):[];
-  const buildingLod=prepareBuildingLod(buildings,{minArea:settings.minBuildingArea,minDimension:detail.minDimension,tolerance:detail.tolerance,maxBuildings:2500});
+  const buildingLod=prepareBuildingLod(buildings,{minArea:settings.minBuildingArea,minDimension:detail.minDimension,tolerance:detail.tolerance,maxBuildings:2500+Math.min(MAX_NEIGHBORHOOD_BLOCKS,buildings.filter(b=>b.detailSource==='census').length)});
   const roads=settings.roads?lines(state.osmData?.roadLines,'roads',settings.roadWidth):[];
   const urbanBlocks=buildingLod.buildings.filter(building=>building.detailSource==='urban').length;
   return {state:scaled,buildings:separateBuildingParts(buildingLod.buildings,scaled.wMm,scaled.hMm),buildingStats:{...buildingLod.stats,urbanBlocks},clippedFootprintIssues,narrowRoads,
@@ -104,6 +105,7 @@ export function terrainReliefHeight(state,percent=100) {
 }
 
 export function surfaceRise(surface,state,settings){
+  if(!surface.rise)return 0;
   return surface.rise*Math.max(state.wMm,state.hMm)/DEFAULT_PRINT_WIDTH*settings[surface.height]/100;
 }
 
@@ -112,35 +114,44 @@ export function buildingMeshOptions(state,settings,surface){
     minimumHeight:DEFAULT_STREET_RISE_MM*1.25*Math.max(state.wMm,state.hMm)/DEFAULT_PRINT_WIDTH};
 }
 
-// Partition the map in plan view before making solids. The tallest surface
-// gets each column, with area water winning ties against river centerlines.
-export function surfaceSections(engine,input,settings,keep,{joinSegments}={}){
+// Partition the material in plan view. Roads can cross water, while water
+// replaces green cover and duplicate river centerlines inside its shoreline.
+export function surfaceSections(engine,input,settings,keep,{joinSegments,waterMask}={}){
   const layers=MODEL_SURFACES.map((layer,priority)=>({
     ...layer,priority,riseMm:surfaceRise(layer,input.state,settings),
     rings:layer.linear?lineRings(input[layer.key],{joinSegments}):input[layer.key].flatMap(record=>record.polygons.flat())
   })).filter(layer=>layer.rings.length).sort((a,b)=>b.riseMm-a.riseMm||(Number(b.key==='water')-Number(a.key==='water'))||b.priority-a.priority);
   if(!layers.length)return [];
   // Keep a narrow ground-colored rim and avoid coplanar side cuts at the frame.
-  const outline=keep(new engine.CrossSection([createGeometry(input.state).getClipPolygon()],'NonZero'));
+  const frame=createGeometry(input.state).getClipPolygon();
+  waterMask??=waterFootprint(engine,input.water,frame,keep);
+  const outline=keep(new engine.CrossSection([frame],'NonZero'));
   const inset=keep(outline.offset(-.06,'Miter'));
   const result=[];
   let covered;
   for(const [i,layer] of layers.entries()){
-    let section=keep(new engine.CrossSection(layer.rings,'NonZero'));
-    if(layer.key==='water'){
-      // Close gaps narrower than a printed line in the unioned water mask.
-      // Retain the original shoreline and keep wider islands and channels.
-      const radius=MIN_PRINT_WIDTH_MM/2;
-      const expanded=keep(section.offset(radius,'Round',2,12));
-      const closed=keep(expanded.offset(-radius,'Round',2,12));
-      section=keep(section.add(closed));
-    }
+    let section=layer.key==='water'?waterMask:keep(new engine.CrossSection(layer.rings,'NonZero'));
+    if(waterMask && (layer.key==='rivers'||layer.key==='green'))section=keep(section.subtract(waterMask));
     const clipped=keep(section.intersect(inset));
     const visible=covered?keep(clipped.subtract(covered)):clipped;
     if(!visible.isEmpty())result.push({...layer,section:visible,color:modelColor(settings,layer.key)});
     if(i<layers.length-1)covered=covered?keep(covered.add(clipped)):clipped;
   }
   return result.sort((a,b)=>a.priority-b.priority);
+}
+
+// Both previews and printable solids use the same water cap and terrain inlay.
+export function layerBuilder(terrain,settings,keep){
+  const bands=new Map(),lower=z=>Math.max(BOTTOM_SKIN_MM,z-MATERIAL_INLAY_MM);
+  return (section,rise,water=false)=>{
+    if(terrain.flat){
+      const floor=lower(settings.base);
+      return keep(keep(section.extrude(settings.base+rise-floor)).translate([0,0,floor]));
+    }
+    if(water)return terrain.waterSkin(section,lower);
+    if(!bands.has(rise))bands.set(rise,terrain.band(z=>z+rise,lower));
+    return keep(bands.get(rise).intersect(keep(section.extrude(terrain.top+rise+1))));
+  };
 }
 
 const rgb = hex => [1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255);
@@ -202,44 +213,32 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
   const layered=Object.values(counts).some(Boolean);
   try {
     progress({percent:8,detail:'Meshing terrain and base'});
-    const terrainMesh=buildTerrainMesh(s,{resolution:settings.resolution,targetHeight:reliefHeight,base:settings.base,layered,layerPoints:areaPoints+linePoints});
-    const rawTerrain=fromMesh(terrainMesh);
+    const profile=modelTerrain(engine,input,settings,{resolution:settings.resolution,targetHeight:reliefHeight,layered,layerPoints:areaPoints+linePoints},keep);
+    const rawTerrain=profile.ground;
     const terrain=settings.resolution===ULTRA_MESH_RESOLUTION&&!layered?keep(rawTerrain.simplify(.035)):rawTerrain;
     if(terrain.status()!=='NoError') throw new Error('Terrain mesh validation failed. Try a different mesh quality.');
-    const flat=reliefHeight===0;
+    const flat=profile.flat;
     const flatBottom=Math.max(BOTTOM_SKIN_MM,settings.base-MATERIAL_INLAY_MM);
-    const bands=new Map();
     const inlayFloor=z=>Math.max(BOTTOM_SKIN_MM,z-MATERIAL_INLAY_MM);
     const overlays = [];
     const landmarkCredits=new Set();
     const footprintIssues={repaired:0,skipped:input.clippedFootprintIssues};
     const printableBuildings=new Set();
     let landmarkCount=0,landmarkFallbacks=0;
-    const drape=(section,rise)=>{
-      let layer;
-      if(flat){
-        // On a flat base both clipping and the inlay depth are known before
-        // extrusion. Keep this dense operation in 2D until the footprint fits.
-        const prism=keep(section.extrude(settings.base+rise-flatBottom));
-        layer=keep(prism.translate([0,0,flatBottom]));
-      }else{
-        const prism=keep(section.extrude(settings.base+reliefHeight+rise+1));
-        if(!bands.has(rise))bands.set(rise,fromMesh(terrainBand(terrainMesh,z=>z+rise,inlayFloor)));
-        layer=keep(bands.get(rise).intersect(prism));
-      }
-      return layer;
-    };
-    const sections=surfaceSections(engine,input,settings,keep);
-    for(const {section,riseMm,name,color} of sections){
+    const drape=layerBuilder(profile,settings,keep);
+    const sections=surfaceSections(engine,input,settings,keep,{waterMask:profile.mask});
+    let waterInsert;
+    for(const {section,riseMm,name,color,key} of sections){
       progress({percent:37+overlays.length*7,detail:`Building ${name} geometry`});
-      const solid=drape(section,riseMm);
+      const solid=drape(section,riseMm,key==='water');
+      if(key==='water')waterInsert=solid;
       if(solid.status()!=='NoError')throw new Error(`${name} geometry could not be modeled. Reduce the area or disable this layer.`);
       if(!solid.isEmpty())overlays.push({name,color,solid});
     }
     let buildingInlay,buildingBody,socketBand;
     if(settings.buildings) {
       progress({percent:62,detail:`Extruding ${input.buildings.length} building footprints`});
-      const buildingOptions={...buildingMeshOptions(s,settings,terrainMesh.surface),engine,issues:footprintIssues};
+      const buildingOptions={...buildingMeshOptions(s,settings,profile.surface),engine,issues:footprintIssues};
       const buildings=buildBuildingMeshes(s,input.buildings,buildingOptions);
       const buildingSolids = [];
       const started=performance.now();
@@ -276,8 +275,8 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
         if(flat)shallow=keep(solid.trimByPlane([0,0,1],flatBottom));
         else{
           const ceiling=solid.boundingBox().max[2]+1;
-          const roofLimit=Math.max(ceiling,settings.base+reliefHeight+1);
-          socketBand=fromMesh(terrainBand(terrainMesh,()=>roofLimit,inlayFloor));
+          const roofLimit=Math.max(ceiling,profile.top+1);
+          socketBand=profile.band(()=>roofLimit,inlayFloor);
           shallow=keep(solid.intersect(socketBand));
         }
         buildingInlay=shallow;
@@ -302,10 +301,15 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
     // Cut one continuous socket for the surface layers. Joining their
     // individual colored solids here would recreate seams inside the socket.
     let socket=buildingInlay;
-    if(sections.length){
+    if(waterInsert){
+      // The finished lake insert shares its horizontal cap with the lakebed
+      // replacement. Cut its exact solid so readers need not resolve thin
+      // coincident faces after converting the terrain to file precision.
+      socket=keep(Manifold.union(materials.map(part=>part.solid)));
+    }else if(sections.length){
       const section=keep(CrossSection.union(sections.map(layer=>layer.section)));
       if(buildingBody){
-        const column=keep(section.extrude(settings.base+reliefHeight+1));
+        const column=keep(section.extrude(profile.top+1));
         const combined=keep(column.add(buildingBody));
         socket=flat?keep(combined.trimByPlane([0,0,1],flatBottom)):keep(combined.intersect(socketBand));
       }else socket=drape(section,sections[0].riseMm);
@@ -317,7 +321,10 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
     // Join the original terrain and overlays for single-material exports.
     // Rejoining the cut sockets to their inserts creates coincident faces
     // that an STL reader cannot distinguish after it welds the vertices.
-    const exterior=[{solid:terrain,color:modelColor(settings,'terrain')},...overlays];
+    // The top of the lake insert is flush with the leveled terrain. Expose
+    // its material explicitly on the fused colored preview.
+    const exteriorTerrain=colorMesh && waterInsert?keep(terrain.subtract(waterInsert)):terrain;
+    const exterior=[{solid:exteriorTerrain,color:modelColor(settings,'terrain')},...overlays];
     let fused=keep(Manifold.union(exterior.map(({solid,color})=>colorMesh?colored(solid,color):solid)));
     const insertVolume=materials.slice(1).reduce((sum,part)=>sum+part.solid.volume(),0);
     let partVolume=ground.volume()+insertVolume;
@@ -354,9 +361,9 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
       if (state.mapSource?.includes('VersaTiles')) credits.push('VersaTiles / Shortbread');
     }
     if(landmarkCredits.size)credits.push('3D Model Repository · '+[...landmarkCredits].join(' · '));
-    const meshSpacing=Math.max(terrainMesh.surface.stepX,terrainMesh.surface.stepY);
+    const meshSpacing=Math.max(profile.surface.stepX,profile.surface.stepY);
     const result={mesh,parts,credits:credits.filter(Boolean).join(' · '),landmarkCount,landmarkFallbacks,counts,buildingStats:input.buildingStats,footprintIssues,
-      directBuildings:[...printableBuildings].filter(record=>record.detailSource==='osm').length,narrowRoads:input.narrowRoads,width:s.wMm,height:s.hMm,reliefHeight,meshSpacing,triangles:mesh.t.length,volume,settings:{...settings},precisionWarning};
+      directBuildings:[...printableBuildings].filter(record=>record.detailSource==='osm').length,narrowRoads:input.narrowRoads,width:s.wMm,height:s.hMm,reliefHeight:profile.top-settings.base,meshSpacing,triangles:mesh.t.length,volume,settings:{...settings},precisionWarning};
     progress({percent:100,detail:`Ready · ${mesh.t.length.toLocaleString()} triangles`});
     return result;
   } finally { owned.reverse().forEach(object=>object.delete()); }

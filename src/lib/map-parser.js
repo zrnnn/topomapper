@@ -5,14 +5,18 @@ import {roadRecord,riverRecord} from './road-style.js';
 import {MAP_QUERY_TIMEOUT_SECONDS} from './map-service.js';
 import {areaPlan} from './area-plan.js';
 import {selectedLayers} from './layer-selection.js';
-const LARGE_BUILDING_TYPES='^(commercial|retail|industrial|warehouse|office|train_station|hangar|stadium|sports_hall|hospital|university|school|civic|public|transportation|church|cathedral|hotel|supermarket|parking)$';
+import {waterElevation} from './water-elevation.js';
 
-    export const buildOverpassQuery = (state,bbox,buildingPerimeter,stage,{limit,landmarks=false,buildingSample=false,largeBuildingTypes=false,mappedHeights=true}={}) => {
+    export const buildOverpassQuery = (state,bbox,buildingPerimeter,stage,{limit,landmarks=false,buildingSample=false,mappedHeights=true}={}) => {
       const layers=selectedLayers(state);
       const parts=layers.buildings && state.outputMode==='3d' && !state.cityOverview &&
         areaPlan(state.renderBbox).km2<=1;
       const statements={
-        water:layers.water?`way["natural"="water"](${bbox});way["natural"~"bay|coastline"](${bbox});way["water"~"lake|reservoir|pond|basin|lagoon|sea|ocean"](${bbox});way["landuse"~"reservoir|basin"](${bbox});way["waterway"="riverbank"](${bbox});relation["natural"="water"](${bbox});relation["natural"="bay"](${bbox});relation["water"~"lake|reservoir|pond|basin|lagoon|sea|ocean"](${bbox});relation["landuse"~"reservoir|basin"](${bbox});relation["waterway"="riverbank"](${bbox});`:'',
+        water:layers.water?['way','relation'].map(type=>[
+          '["natural"="water"]','["water"~"^(lake|reservoir|pond|basin|lagoon|sea|ocean|river|stream|canal)$"]',
+          '["landuse"~"reservoir|basin"]','["waterway"="riverbank"]','["area"="yes"]["waterway"~"^(river|stream|canal)$"]',
+          type==='way'?'["natural"~"bay|coastline"]':'["natural"="bay"]'
+        ].map(filter=>`${type}${filter}(${bbox});`).join('')).join(''):'',
         green:layers.green?`way["landuse"~"forest|grass|meadow|recreation_ground"](${bbox});way["leisure"~"park|garden"](${bbox});way["natural"~"wood|grassland"](${bbox});relation["landuse"~"forest|grass|meadow|recreation_ground"](${bbox});relation["leisure"~"park|garden"](${bbox});relation["natural"~"wood|grassland"](${bbox});`:'',
         labels:layers.labels?`node["place"~"city|town|village|suburb|hamlet|neighbourhood"](${bbox});node["natural"="peak"]["name"](${bbox});`:'',
         rivers:`way["waterway"~"river|stream|canal"](${bbox});`,
@@ -29,7 +33,7 @@ const LARGE_BUILDING_TYPES='^(commercial|retail|industrial|warehouse|office|trai
         ].join('')).join('');
       }
       if(buildingSample){
-        const match=largeBuildingTypes?`["building"~"${LARGE_BUILDING_TYPES}"]`:'["building"]["building"!="no"]';
+        const match='["building"]["building"!="no"]';
         statements.buildings=`way${match}(${bbox})${buildingPerimeter>0?`(if:length()>=${buildingPerimeter})`:''};relation${match}(${bbox});`;
       }
       if(!layers.rivers)statements.rivers='';
@@ -65,11 +69,13 @@ export function parseMapStage(elements,state,stage){
     }
   }
   if (stage==='buildings') return data;
-  const water=t=>t.natural==='water'||t.natural==='bay'||t.waterway==='riverbank'||['sea','ocean','lake','reservoir','pond','basin','lagoon'].includes(t.water)||['reservoir','basin'].includes(t.landuse);
+  const channel=t=>['river','stream','canal'].includes(t.waterway);
+  const water=t=>t.natural==='water'||t.natural==='bay'||t.waterway==='riverbank'||(t.area==='yes'&&channel(t))||
+    ['sea','ocean','lake','reservoir','pond','basin','lagoon','river','stream','canal'].includes(t.water)||['reservoir','basin'].includes(t.landuse);
   const green=t=>['forest','grass','meadow','recreation_ground'].includes(t.landuse)||['park','garden'].includes(t.leisure)||['wood','grassland'].includes(t.natural);
   const layers=selectedLayers(state);
   if (!stage || ['areas','water','green'].includes(stage)) {
-    if(layers.water && stage!=='green')data.waterAreas=parseAreas(elements,project,water);
+    if(layers.water && stage!=='green')data.waterAreas=parseAreas(elements,project,water,waterElevation);
     if(layers.green && stage!=='water')data.greenAreas=parseAreas(elements,project,green);
   }
   const coasts=[],ids=new Set();
@@ -83,11 +89,14 @@ export function parseMapStage(elements,state,stage){
     }
     const coast=(!stage||stage==='areas'||stage==='water') && t.natural==='coastline';
     const road=(!stage||stage==='roads') && t.highway;
-    const river=(!stage||stage==='rivers') && ['river','stream','canal'].includes(t.waterway);
+    const river=(!stage||stage==='rivers') && channel(t) && t.area!=='yes';
     if (!coast && !road && !river) continue;
     const lines=el.type==='way'?[el.geometry]:el.type==='relation' && road && Array.isArray(el.members)?el.members.map(m=>m?.geometry):[];
     for(const line of lines){
       if(!Array.isArray(line))continue;
+      // A riverbank is a footprint. An open way with the same water tags
+      // can still be the mapped river centerline.
+      if(river && water(t) && line.length>=4 && line[0]?.lat===line.at(-1)?.lat && line[0]?.lon===line.at(-1)?.lon)continue;
       let points=[];
       const finish=()=>{
         if(points.length>=2){

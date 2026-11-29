@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {prepareBuildingLod,separateBuildingParts,footprintArea,limitCityFootprints} from '../src/lib/buildings.js';
+import {prepareBuildingLod,separateBuildingParts,footprintArea,limitCityFootprints,extraVectorFootprints} from '../src/lib/buildings.js';
 import {applyMapPointBudget} from '../src/lib/map-lod.js';
 import {parseMapStage,buildOverpassQuery,mapProjection,emptyMapData} from '../src/lib/map-parser.js';
 import {addNYCHeights,useNYCHeights} from '../src/lib/nyc-buildings.js';
 import {personalEndpoint,keyedProviders,regionalEndpoint} from '../src/lib/map-providers.js';
 import {loadMapLayers} from '../src/lib/map-pipeline.js';
 import {focusedBuildingTiles,loadExactCityBuildings} from '../src/lib/osm-building-detail.js';
+import {simpleVectorBuilding} from '../src/lib/building-shapes.js';
+import {buildUrbanBlocks,removeSurveyedEstimates} from '../src/lib/urban-blocks.js';
+import {yLatitude} from '../src/lib/terrain.js';
 import polygonClipping from 'polygon-clipping';
 
 const state={wMm:200,hMm:140,shape:'rect',renderBbox:{sw:{lat:40.7474,lng:-73.9865},ne:{lat:40.7489,lng:-73.9848}},
@@ -126,12 +129,11 @@ test('A Berlin-sized model searches real buildings and upgrades the same tiles a
   assert.equal(first.data.buildings[0].id,tile.id);
   assert.equal(first.status.retryBuildingDetails,true);
   assert.deepEqual(first.status.accessDenied,['configured-buildings.fixture']);
-  assert.equal(firstQueries.filter(query=>query.endsWith('out geom 140;')).length,5);
-  assert.ok(firstQueries.filter(query=>query.endsWith('out geom 140;')).every(query=>/if:length\(\)>=\d+/.test(query)));
-  assert.match(firstQueries.find(query=>query.endsWith('out geom 301;')),/wikidata/);
+  assert.equal(firstQueries.length,1);
+  assert.equal((firstQueries[0].match(/out geom 140;/g)||[]).length,8);
   assert.doesNotMatch(first.status.buildingDetailNotice,/opaque-key/);
   const result=await loadMapLayers(frame,{previous:first,
-    request:async query=>({elements:query.endsWith('out geom 301;')?[osm]:[]}),
+    request:async()=>({elements:[osm]}),
     cityLoader:async()=>assert.fail('An upgrade should reuse the completed vector footprints')});
   assert.equal(result.status.retryBuildingDetails,false);
   assert.equal(result.status.buildingDetailNotice,null);
@@ -191,12 +193,13 @@ test('Missing city footprints get bounded 3D blocks without covering parks, wate
   const retry=await loadMapLayers(city,{...options,previous:partial,cityLoader:async(s,p)=>p.cityBuildings?
     {data:{...emptyMapData(),buildings:[measured]},tiles:1,source:'Vector fixture'}:cityLoader(s,p)});
   const estimates=retry.data.buildings.filter(b=>b.detailSource==='urban');
-  assert.ok(estimates.length>0&&estimates.length<partial.status.urbanBlocks);
+  assert.equal(estimates.length,0);
+  assert.equal(retry.status.urbanBlocks,0);
   assert.deepEqual(retry.status.completed,['buildings']);
   assert.deepEqual(retry.data.waterAreas,[]);
   assert.deepEqual(retry.data.greenAreas,[]);
   const corridor={polygons:[[rect(10,21.8,40,.4)]]};
-  for(const block of estimates)for(const protectedArea of [park,water,measured,corridor]){
+  for(const block of partial.data.buildings.filter(b=>b.detailSource==='urban'))for(const protectedArea of [park,water,corridor]){
     assert.equal(polygonClipping.intersection(block.polygons,protectedArea.polygons).length,0);
   }
   const flat=await loadMapLayers({...city,outputMode:'2d'},{...options,cityLoader:async(_s,p)=>{
@@ -216,4 +219,139 @@ test('A compact cluster aggregates at city scale while a tall building stays ind
   assert.equal(result[1].members,3);
   assert.equal(result[1].height.metres,10);
   assert.equal(aggregateBuildingBlocks(small,{blockSize:0,minDimension:.2}),small);
+});
+
+test('A 3D landmark is published before direct footprints, survives a quota and wins over a matching vector',async()=>{
+  const frame={...state,cityOverview:true,renderBbox:{sw:{lat:52.34,lng:13.09},ne:{lat:52.68,lng:13.76}}};
+  const outline=b('way/191',4),order=[],snapshots=[];
+  const direct={...feature(845,{building:'yes',height:'22'}),geometry:rect(13.45,52.52,.002,.001).map(([lon,lat])=>({lon,lat}))};
+  let calls=0;
+  const result=await loadMapLayers(frame,{
+    endpoints:['https://priority-test.example/api'],
+    landmarkLoader:async()=>{order.push('landmarks');return {models:[{...outline,original:outline,mesh:{v:[[0,0,0],[4,2,1]],t:[]},name:'Monument',heightMetres:55}],warnings:[]};},
+    request:async()=>{order.push('direct');if(calls++)throw Error('HTTP 429 rate limit exceeded');return {elements:[direct]};},
+    exactBuildingLoader:async(_s,_buildings,{verify})=>{
+      assert.equal(verify,false,'a provider quota stops further OSM requests');
+      return {footprints:[],vectors:[]};
+    },
+    cityLoader:async()=>{order.push('vector');return {source:'Test vectors',data:{...emptyMapData(),buildings:[
+      {...outline,id:'copy',osmRef:'way/191',detailSource:'vector'},
+      {...b('house',2),polygons:[[rect(14,14,3,2)]],detailSource:'vector'}
+    ]}};},
+    progress:update=>{if(update.snapshot)snapshots.push(update.snapshot.data.buildings);}
+  });
+  assert.deepEqual(order,['landmarks','direct','direct','vector']);
+  assert.ok(snapshots[0].some(b=>b.landmarkModel));
+  assert.deepEqual(result.data.buildings.map(b=>b.id),['way/191','way/845','house']);
+  assert.equal(result.data.buildings[2].vectorRectangle,true);
+  assert.match(result.status.buildingDetailNotice,/429/);
+});
+
+test('Vector rectangles follow the actual facade and stay inside the original; courtyards and wings survive',()=>{
+  const turn=([x,y])=>[8+x*.8-y*.6,5+x*.6+y*.8];
+  const outline=[[0,0],[5,0],[5,1],[5.15,1],[5.15,1.3],[5,1.3],[5,2],[0,2],[0,0]];
+  const record={...b('way',3),detailSource:'vector',polygons:[[outline.map(turn)]]};
+  const simple=simpleVectorBuilding(record,.4),ring=simple.polygons[0][0];
+  assert.equal(ring.length,5);assert.ok(simple.vectorRectangle);
+  assert.ok(Math.abs(footprintArea(simple.polygons[0])-10)<1e-6);
+  assert.ok(polygonClipping.difference(simple.polygons,record.polygons).reduce((n,p)=>n+footprintArea(p),0)<1e-6);
+  for(const protectedRecord of [
+    {...record,detailSource:'osm'},{...record,landmark:true},{...record,part:true},
+    {...record,polygons:[[rect(0,0,4,4),rect(1,1,2,2)]]},
+    {...record,polygons:[[[[0,0],[5,0],[5,1],[1,1],[1,4],[0,4],[0,0]]]]}
+  ])assert.equal(simpleVectorBuilding(protectedRecord,.4),protectedRecord);
+});
+
+test('Dense city budgets preserve direct records and cover separate districts',()=>{
+  const vector=(id,x,width)=>({id,footprint:width,detailSource:'vector',polygons:[[rect(x,1,width,1)]]});
+  const records=[...Array.from({length:12},(_,i)=>vector('west'+i,0,6-i/5)),vector('east',80,1),{...vector('osm',3,.8),detailSource:'osm'}];
+  const kept=limitCityFootprints(records,15,3,{wMm:100,hMm:100});
+  assert.deepEqual(kept.map(b=>b.id),['osm','west0','east']);
+});
+
+test('Estimated rectangles fit only missing tiles, retain setbacks and avoid buildings, regardless of layer visibility',()=>{
+  const frame={...state,wMm:100,hMm:100,renderBbox:{sw:{lng:0,lat:yLatitude(.5)},ne:{lng:90,lat:yLatitude(.25)}}};
+  const urban={polygons:[[rect(0,0,100,100)]]},mapped={polygons:[[rect(58,16,12,18)]]};
+  const exclusions={waterAreas:[{polygons:[[rect(65,4,12,10)]]}],greenAreas:[{polygons:[[rect(84,0,8,45)]]}],
+    roadLines:[{roadClass:'residential',points:[[15,5],[96,42]]}]};
+  const blocks=buildUrbanBlocks(frame,[urban],[mapped],exclusions,{maxCount:25,maxPoints:125,gaps:[{z:3,x:5,y:2}]});
+  assert.equal(blocks.length,25);
+  for(const block of blocks){
+    assert.equal(block.polygons[0][0].length,5);
+    for(const [x,y] of block.polygons[0][0])assert.ok(x>=50&&y<=50);
+    for(const excluded of [mapped,...exclusions.greenAreas,...exclusions.waterAreas])assert.deepEqual(polygonClipping.intersection(block.polygons,excluded.polygons),[]);
+  }
+});
+
+test('Detailed 3D mode can download vectors after a direct failure and upgrade the same selection on retry',async()=>{
+  const frame={...state,rawMapDetail:true},tile={...b('fallback',2),detailSource:'vector'};
+  const options={endpoints:['https://raw-priority.example/api'],cityLoader:async()=>({data:{...emptyMapData(),buildings:[tile]},source:'Fixture vectors'})};
+  const first=await loadMapLayers(frame,{...options,request:async()=>{throw Error('HTTP 429');}});
+  assert.equal(first.data.buildings[0].vectorRectangle,true);
+  assert.equal(first.status.retryBuildingDetails,true);
+  const second=await loadMapLayers(frame,{...options,previous:first,request:async()=>({elements:[feature(345,{building:'yes'})]})});
+  assert.deepEqual(second.data.buildings.map(b=>b.id),['way/345']);
+  assert.equal(second.status.retryBuildingDetails,false);
+});
+
+
+test('Detailed vector tiles contribute missing buildings even when OSM verification is paused',async()=>{
+  const mapped={...b('courtyard',6),polygons:[[rect(0,0,8,8),rect(2,2,3,3)]]};
+  const candidates=[{...b('inside court',1),polygons:[[rect(3,3,1,1)]]},
+    {...b('overlap',3),polygons:[[rect(7,2,3,3)]]},
+    {...b('outside',2),detailSource:'vector',polygons:[[rect(12,0,2,2)]]}];
+  const result=await loadExactCityBuildings(state,[mapped],{verify:false,signal:new AbortController().signal,
+    budget:{bytes:0,maxBytes:1024},loadTiles:async()=>({data:{buildings:candidates},source:'Fixture vectors'}),
+    lookup:()=>assert.fail('no OSM calls after a quota')});
+  assert.equal(result.vectors.length,3);
+  assert.deepEqual(extraVectorFootprints([mapped],result.vectors,state.wMm,state.hMm).map(b=>b.id),['outside']);
+});
+
+test('Coarse land use needs street evidence and cannot populate full-detail tiles or mapped rivers',()=>{
+  const frame={...state,wMm:100,hMm:100,renderBbox:{sw:{lng:0,lat:yLatitude(.5)},ne:{lng:90,lat:yLatitude(.25)}}};
+  const urban=[{polygons:[[rect(0,0,100,100)]]}],options={generalized:true,maxPoints:500,maxCount:100,surveyedTiles:[{z:3,x:5,y:2}]};
+  const emptyTileEstimate={...b('guess',2),detailSource:'urban',polygons:[[rect(60,20,2,1)]]};
+  const real={...emptyTileEstimate,id:'verified',detailSource:'osm'};
+  assert.deepEqual(removeSurveyedEstimates(frame,[real,emptyTileEstimate],options.surveyedTiles),[real]);
+  assert.equal(buildUrbanBlocks(frame,urban,[],{},options).length,0);
+  const roadLines=[{roadClass:'secondary',points:[[5,25],[95,25]]}];
+  const blocks=buildUrbanBlocks(frame,urban,[],{roadLines,waterLines:[{waterway:'river',points:[[25,5],[25,95]]}]},options);
+  assert.ok(blocks.length>0);
+  for(const b of blocks){
+    assert.deepEqual(polygonClipping.intersection(b.polygons,[[rect(50,0,50,50)]]),[]);
+    assert.deepEqual(polygonClipping.intersection(b.polygons,[[rect(24.8,5,.4,90)]]),[]);
+  }
+});
+
+test('An overlay snapshot cannot skip direct footprints still waiting to be published',async()=>{
+  const frame={...state,cityOverview:true,loadLayers:{...state.loadLayers,water:true},
+    renderBbox:{sw:{lat:52.34,lng:13.09},ne:{lat:52.68,lng:13.76}}};
+  const osm={...feature(1402,{building:'yes'}),geometry:rect(13.4,52.52,.004,.003).map(([lon,lat])=>({lon,lat}))};
+  const firstBatch=Promise.withResolvers(),overlayReady=Promise.withResolvers();
+  const snapshots=[];
+  let queries=0;
+  const result=await loadMapLayers(frame,{
+    endpoints:['https://checkpoint.fixture/osm'],
+    request:async()=>{
+      if(++queries===1)return {elements:[osm]};
+      firstBatch.resolve();
+      await overlayReady.promise;
+      throw Error('HTTP 429 rate limit exceeded');
+    },
+    cityLoader:async()=>{
+      await firstBatch.promise;
+      return {data:emptyMapData(),tiles:1,source:'Fixture tiles'};
+    },
+    progress:update=>{
+      if(!update.snapshot)return;
+      snapshots.push(update.snapshot);
+      overlayReady.resolve();
+    }
+  });
+  for(const {data,status} of snapshots){
+    if(status.buildingSections?.checked)assert.ok(data.buildings.some(b=>b.id==='way/1402'));
+  }
+  assert.equal(queries,2);
+  assert.equal(result.status.buildingSections.checked,8);
+  assert.ok(result.data.buildings.some(b=>b.id==='way/1402'));
 });

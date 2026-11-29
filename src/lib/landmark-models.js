@@ -1,5 +1,5 @@
 import {readBounded,downloadDetail,mapFailure} from './data-budget.js';
-import {areaPlan,focusArea} from './area-plan.js';
+import {areaPlan,splitArea} from './area-plan.js';
 import {cachedBytes,cacheBytes} from './data-cache.js';
 import {mapProjection} from './map-parser.js';
 import {buildingHeight,parseBuildings} from './buildings.js';
@@ -10,14 +10,20 @@ import {printableLandmark} from './landmark-solid.js';
 
 const REPOSITORY='https://3dmr.eu';
 const MAX_ASSETS=4;
+const MAX_SECTION_REQUESTS=21;
+const MAX_SECTION_DEPTH=3;
 const MAX_TRIANGLES=16000;
 const MAX_SOURCE_TRIANGLES=100000;
 const MAX_ASSET_BYTES=12*1024*1024;
 const JSON_CHUNK=0x4e4f534a, BIN_CHUNK=0x004e4942;
 
-export function landmarkQuery({sw,ne}){
+export function landmarkQuery(bounds){
+  const {sw,ne}=bounds;
   const bbox=[sw.lat,sw.lng,ne.lat,ne.lng].join(',');
-  return `[out:json][maxsize:33554432][timeout:18];nwr["3dmr"](${bbox});out geom 25;`;
+  // In a dense city, a bbox-first scan can exhaust Overpass memory even for
+  // an empty result. Filter its rare tag index before applying the large bbox.
+  const selector=areaPlan(bounds).km2>4?'nwr["3dmr"]->.linked;nwr.linked':'nwr["3dmr"]';
+  return `[out:json][maxsize:33554432][timeout:18];${selector}(${bbox});out geom;`;
 }
 
 // Parse only the geometry in a self-contained GLB. Texture data can dominate
@@ -135,35 +141,76 @@ function positionedModel(element,mesh,state){
   return {id:`${element.type}/${element.id}`,original,polygons:[[ring]],mesh:{v,t:mesh.t},heightMetres:sourceHeight*size,reconstructed:mesh.reconstructed};
 }
 
-export async function loadLandmarkModels(state,{lookup,getEngine,signal,budget,progress=()=>{},fetchImpl=fetch}){
-  progress('Checking OpenStreetMap for linked landmark models');
-  const lookupTimeout=AbortSignal.timeout(50000);
-  const searchSignal=AbortSignal.any([signal,lookupTimeout]);
-  const wide=areaPlan(state.renderBbox).km2>64;
-  const check=(bounds,signal,retryTransient)=>lookup(landmarkQuery(bounds),signal,progress,
-    {maxBytes:512*1024,timeoutMs:22000,firstResponseMs:8500,retryTransient});
-  let result;
-  let limited=false;
-  try{
-    const firstSignal=wide?AbortSignal.any([searchSignal,AbortSignal.timeout(34000)]):searchSignal;
-    try{
-      result=await check(state.renderBbox,firstSignal,true);
-    }catch(error){
-      const providerLimit=['size','timeout'].includes(mapFailure(error))||/HTTP 50[234]|no response from provider/i.test(error.message);
-      if(!wide||searchSignal.aborted||!(firstSignal.aborted||providerLimit))throw error;
-      progress('The whole-area landmark lookup hit a limit. Checking the city center.');
-      result=await check(focusArea(state.renderBbox,64),searchSignal,false);
-      limited=true;
+// A response counts as coverage only after the provider returns the complete
+// query. The byte limit also applies to uncapped queries in dense sections.
+async function discoverLandmarks(bounds,{lookup,signal,progress,previous}){
+  const frame=landmarkQuery(bounds);
+  const saved=previous?.frame===frame?previous:null;
+  const queue=saved?[...saved.pending]:[{bounds,depth:0}];
+  const missing=[],elements=[...(saved?.elements??[])],seen=new Set(saved?.ids);
+  const search=AbortSignal.any([signal,AbortSignal.timeout(50000)]);
+  let reason='',requests=0,stop=false;
+  while(queue.length && !stop && !search.aborted && requests<MAX_SECTION_REQUESTS){
+    const batch=queue.splice(0,Math.min(2,MAX_SECTION_REQUESTS-requests));
+    requests+=batch.length;
+    const results=await Promise.all(batch.map(async tile=>{
+      const root=tile.depth===0 && areaPlan(tile.bounds).km2>64;
+      // Reserve time for smaller queries and the actual models.
+      const probe=root?AbortSignal.timeout(16000):null;
+      const attempt=probe?AbortSignal.any([search,probe]):search;
+      try{
+        const data=await lookup(landmarkQuery(tile.bounds),attempt,progress,
+          {maxBytes:512*1024,timeoutMs:18000,firstResponseMs:6500,retryTransient:!root && tile.depth===0});
+        return {data};
+      }catch(error){
+        return {error,probeExpired:probe?.aborted};
+      }
+    }));
+    for(const [i,tile] of batch.entries()){
+      const {data,error,probeExpired}=results[i];
+      if(data){
+        for(const el of data.elements){
+          if(!/^[1-9]\d{0,8}$/.test(el.tags?.['3dmr']??''))continue;
+          const id=el.type+'/'+el.id;
+          if(seen.has(id))continue;
+          seen.add(id);
+          if(elements.length<MAX_ASSETS*2)elements.push(el);
+        }
+        continue;
+      }
+      const kind=mapFailure(error);
+      const exhausted=/download budget reached/i.test(error.message) || (kind==='size' && error.splitRecommended===false);
+      const areaLimit=!exhausted && error.splitRecommended!==false && ['size','timeout'].includes(kind);
+      // A gateway timeout on the wide probe merits one geographic retry.
+      // Quotas, access errors and service outages affect the entire frame.
+      const wideTimeout=tile.depth===0 && areaPlan(tile.bounds).km2>64 && (probeExpired || /HTTP 504/.test(error.message));
+      const globalLimit=exhausted || kind==='quota' || /HTTP (401|403|406)/.test(error.message);
+      if(!search.aborted && !globalLimit && tile.depth<MAX_SECTION_DEPTH && areaPlan(tile.bounds).km2>1 && (areaLimit||wideTimeout)){
+        queue.push(...splitArea(tile.bounds,4).map(bounds=>({bounds,depth:tile.depth+1})));
+        progress('Landmark lookup hit a limit · checking this area in four smaller sections');
+      }else{
+        missing.push(tile);
+        reason=error.message;
+        if(globalLimit)stop=true;
+      }
     }
-  }catch(error){
-    if(lookupTimeout.aborted)throw new Error('OpenStreetMap did not respond before the landmark lookup timed out');
-    throw error;
+    const remaining=[...missing,...queue].reduce((sum,tile)=>sum+4**(-tile.depth),0);
+    progress('Landmark search · '+Math.floor((1-remaining)*100)+'% of the selected frame checked');
   }
-  const elements=result.elements.filter(el=>/^[1-9]\d{0,8}$/.test(el.tags?.['3dmr']??''));
+  missing.push(...queue);
+  const percent=Math.floor(100*(1-missing.reduce((sum,tile)=>sum+4**(-tile.depth),0)));
+  if(search.aborted)reason=search.reason?.name==='TimeoutError'?'The landmark search reached its time limit':'The landmark search was interrupted';
+  if(!reason && missing.length)reason='The request limit for this pass was reached';
+  return {frame,pending:missing,percent,elements,ids:[...seen],reason};
+}
+
+export async function loadLandmarkModels(state,{lookup,getEngine,signal,budget,progress=()=>{},fetchImpl=fetch,previous}){
+  progress('Checking OpenStreetMap for linked landmark models');
+  const search=await discoverLandmarks(state.renderBbox,{lookup,signal,progress,previous});
   const assets=new Map(),models=[],warnings=[];
-  if(limited)warnings.push('A provider limit restricted landmark lookup to the city center');
-  let attempts=0,retryable=limited;
-  for(const element of elements.slice(0,MAX_ASSETS*2)){
+  let attempts=0,retryable=search.pending.length>0;
+  if(retryable)warnings.push(`Landmark search covered ${search.percent}% of the frame. ${search.reason}. Retry OpenStreetMap details to finish the remaining sections`);
+  for(const element of search.elements){
     if(signal.aborted||models.length===MAX_ASSETS)break;
     attempts++;
     const id=element.tags['3dmr'],name=String(element.tags.name||`Landmark ${id}`).slice(0,120);
@@ -198,6 +245,9 @@ export async function loadLandmarkModels(state,{lookup,getEngine,signal,budget,p
       warnings.push(`${name}: ${error.message}`);
     }
   }
-  if(elements.length>attempts)warnings.push(`Checked ${attempts} of ${elements.length} linked landmarks within the detail budget`);
-  return {models,warnings,retryable:retryable||signal.aborted};
+  if(search.ids.length>attempts)warnings.push(`Checked ${attempts} of ${search.ids.length} linked landmarks within the detail budget`);
+  retryable ||= signal.aborted;
+  const coverage={percent:search.percent,found:search.ids.length};
+  if(retryable)Object.assign(coverage,{frame:search.frame,pending:search.pending,elements:search.elements,ids:search.ids});
+  return {models,warnings,retryable,coverage};
 }

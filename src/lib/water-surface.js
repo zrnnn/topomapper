@@ -1,0 +1,178 @@
+import {createGeometry,ringBounds} from './geometry.js';
+import {footprintIndex} from './footprint-index.js';
+import {onMappedFootprint} from './footprint-mask.js';
+import {buildTerrainMesh,manifoldMesh,terrainBand} from './mesh.js';
+import {metresPerPrintMm,MIN_PRINT_WIDTH_MM} from './print-detail.js';
+
+function onFrame(x,y,frame){
+  return frame.some(([ax,ay],i)=>{
+    const [bx,by]=frame[(i+1)%frame.length],dx=bx-ax,dy=by-ay;
+    const t=Math.max(0,Math.min(1,((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy)));
+    return Math.hypot(x-ax-t*dx,y-ay-t*dy)<.001;
+  });
+}
+
+// Sample the original DEM by shoreline distance, independent of preview mesh
+// quality and shoreline vertex density. Frame cuts and island shores are not banks.
+function shorelineLevel(polygon,state,geometry,frame){
+  const ring=polygon[0],edges=[],samples=[];
+  const sample=(x,y)=>geometry.getZInterpolated(x/state.wMm,y/state.hMm);
+  let length=0;
+  for(let i=0;i<ring.length;i++){
+    const [x,y]=ring[i],[u,v]=ring[(i+1)%ring.length],dx=u-x,dy=v-y,span=Math.hypot(dx,dy);
+    if(span===0||onFrame(x+dx/2,y+dy/2,frame))continue;
+    edges.push({x,y,dx,dy,span,start:length});length+=span;
+  }
+  if(length){
+    const count=Math.max(8,Math.min(128,Math.ceil(length*Math.max(state.terrainData.cols/state.wMm,state.terrainData.rows/state.hMm))));
+    let edge=0;
+    for(let i=0;i<count;i++){
+      const distance=(i+.5)*length/count;
+      while(edge+1<edges.length&&edges[edge+1].start<=distance)edge++;
+      const {x,y,dx,dy,start,span}=edges[edge],t=(distance-start)/span;
+      samples.push(sample(x+t*dx,y+t*dy));
+    }
+  }else{
+    // A frame entirely inside an untagged lake may contain no shoreline.
+    const {minX,minY,maxX,maxY}=ringBounds(ring);
+    for(let j=0;j<9;j++)for(let i=0;i<9;i++){
+      const x=minX+(i+.5)*(maxX-minX)/9,y=minY+(j+.5)*(maxY-minY)/9;
+      if(onMappedFootprint([polygon],x,y))samples.push(sample(x,y));
+    }
+    if(!samples.length)samples.push(sample(...ring[0]));
+  }
+  samples.sort((a,b)=>a-b);
+  return (samples[(samples.length-1)>>1]+samples[samples.length>>1])/2;
+}
+
+export function waterFootprint(engine,records,frame,keep){
+  if(!records.length)return null;
+  const C=engine.CrossSection;
+  const raw=keep(new C(records.flatMap(r=>r.polygons.flat()),'NonZero'));
+  const radius=MIN_PRINT_WIDTH_MM/2;
+  const closed=keep(keep(raw.offset(radius,'Round',2,12)).offset(-radius,'Round',2,12));
+  // Preserve surveyed shoreline vertices. Only the additions that close
+  // sub-nozzle gaps need cleanup after the round offset operation.
+  const fill=keep(keep(closed.subtract(raw)).simplify(.005));
+  const cleaned=fill.isEmpty()?raw:keep(raw.add(fill));
+  return keep(cleaned.intersect(keep(new C([frame],'NonZero'))));
+}
+
+function waterBodies(engine,input,geometry,scale,keep){
+  const state=input.state,frame=geometry.getClipPolygon(),C=engine.CrossSection;
+  const mask=waterFootprint(engine,input.water,frame,keep);
+  if(!mask||!scale)return {bodies:[],mask};
+  const flowing=input.water.filter(record=>record.waterProfile==='flowing');
+  if(flowing.length===input.water.length)return {bodies:[],mask,flowMask:mask};
+  const tagged=input.water.flatMap(record=>{
+    if(record.waterProfile==='flowing')return [];
+    if(Number.isFinite(record.waterLevelM))return [record];
+    // Older saved coastline records still have their source ID.
+    return /^coastline\/|^\d+\/\d+\/\d+\/ocean\//.test(record.id??'')?[{...record,waterLevelM:0}]:[];
+  });
+  let levelMask=mask,flowMask;
+  if(flowing.length){
+    flowMask=waterFootprint(engine,flowing,frame,keep);
+    // A broader, unclassified water polygon from another provider must not
+    // level a river. At a surveyed lake or ocean, its mapped datum wins.
+    if(tagged.length){
+      const fixed=keep(new C(tagged.flatMap(r=>r.polygons.flat()),'NonZero'));
+      flowMask=keep(flowMask.subtract(fixed));
+    }
+    levelMask=keep(mask.subtract(flowMask));
+  }
+  const lookup=footprintIndex(tagged,state.wMm,state.hMm),known=new Map(),bodies=[];
+  function add(section,level){
+    // decompose() returns independent outlines, each with its own holes.
+    const polygon=section.toPolygons();
+    if(!polygon.length)return;
+    const relative=Number.isFinite(level)&&Number.isFinite(state.terrainData.min)
+      ?level-state.terrainData.min:shorelineLevel(polygon,state,geometry,frame);
+    bodies.push({section,polygons:[polygon],relative});
+  }
+  for(const piece of levelMask.decompose()){
+    keep(piece);
+    const {min,max}=piece.bounds(),levels=new Map();
+    for(const record of lookup({minX:min[0],minY:min[1],maxX:max[0],maxY:max[1]})){
+      if(!known.has(record))known.set(record,keep(new C(record.polygons.flat(),'NonZero')));
+      const hit=keep(piece.intersect(known.get(record)));
+      if(hit.area()>1e-8){
+        if(!levels.has(record.waterLevelM))levels.set(record.waterLevelM,[]);
+        levels.get(record.waterLevelM).push(hit);
+      }
+    }
+    if(levels.size<=1){add(piece,levels.keys().next().value);continue;}
+    // Two tagged reservoirs may meet at a dam. Keep their individual datums.
+    let remaining=piece;
+    for(const [level,hits] of levels){
+      const covered=keep(remaining.intersect(keep(C.union(hits))));
+      for(const body of covered.decompose())add(keep(body),level);
+      remaining=keep(remaining.subtract(covered));
+    }
+    for(const body of remaining.decompose())add(keep(body));
+  }
+  return {bodies,mask,levelMask,flowMask};
+}
+
+// Replace complete vertical columns so high DEM samples cannot break through
+// the water, and low DEM samples receive ground beneath the thin colored skin.
+export function modelTerrain(engine,input,settings,options,keep){
+  const s=input.state,geometry=createGeometry(s);
+  const scale=settings.terrain&&!/^Flat base/i.test(s.terrainData.source??'')
+    ?settings.relief/100/metresPerPrintMm(s.renderBbox,s.wMm):0;
+  const {bodies,mask,levelMask,flowMask}=waterBodies(engine,input,geometry,scale,keep);
+  const lowest=bodies.reduce((lo,b)=>Math.min(lo,b.relative),0);
+  const base=settings.base-lowest*scale;
+  const mesh=buildTerrainMesh(s,{...options,base});
+  const groups=new Map();
+  for(const body of bodies){
+    body.level=Math.fround(settings.base+(body.relative-lowest)*scale);
+    if(!groups.has(body.level))groups.set(body.level,[]);
+    groups.get(body.level).push(body.section);
+  }
+  const levels=[...groups].map(([z,sections])=>({z,section:sections.length===1?sections[0]:keep(engine.CrossSection.union(sections))}));
+  const top=levels.reduce((max,b)=>Math.max(max,b.z),base+options.targetHeight);
+  const changed=!!levels.length && (options.targetHeight>0||levels.some(b=>b.z!==settings.base));
+  const flat=!options.targetHeight && !changed;
+  const fromMesh=m=>keep(manifoldMesh(engine,m));
+  // Reuse a single water cutter for all ordinary bands. A skyscraper socket
+  // can require a taller column.
+  const column=changed?keep(levelMask.extrude(top+10)):null;
+  const stack=(upper,lower,clip)=>{
+    const solids=[];
+    for(const {section,z} of levels){
+      const footprint=clip?keep(section.intersect(clip)):section;
+      if(!footprint.isEmpty())solids.push(keep(keep(footprint.extrude(upper(z)-lower(z))).translate([0,0,lower(z)])));
+    }
+    return solids.length===1?solids[0]:keep(engine.Manifold.union(solids));
+  };
+  function replace(solid,upper,lower){
+    if(!changed)return solid;
+    const ceiling=solid.boundingBox().max[2];
+    const cutter=ceiling<=top+10?column:keep(levelMask.extrude(ceiling+1));
+    return keep(keep(solid.subtract(cutter)).add(stack(upper,lower)));
+  }
+  let ground;
+  const band=(upper,lower)=>replace(fromMesh(terrainBand(mesh,upper,lower)),upper,lower);
+  function waterSkin(section,lower){
+    if(!flowMask)return stack(z=>z,lower,section);
+    const reach=levelMask?keep(flowMask.intersect(section)):section;
+    if(reach.isEmpty())return stack(z=>z,lower,section);
+    // Keep the exact terrain triangulation on both sides of a river inlay.
+    const rawBand=fromMesh(terrainBand(mesh,z=>z,lower));
+    const river=keep(rawBand.intersect(keep(reach.extrude(top+1))));
+    return levels.length?keep(river.add(stack(z=>z,lower,section))):river;
+  }
+  let surface=mesh.surface;
+  if(changed){
+    const lookup=footprintIndex(bodies,s.wMm,s.hMm);
+    surface={...mesh.surface,heightAt(x,y){
+      for(const body of lookup({minX:x-1e-8,minY:y-1e-8,maxX:x+1e-8,maxY:y+1e-8})){
+        if(onMappedFootprint(body.polygons,x,y))return body.level;
+      }
+      return mesh.surface.heightAt(x,y);
+    }};
+  }
+  return {mesh,surface,mask,top,flat,band,waterSkin,
+    get ground(){return ground??=replace(fromMesh(mesh),z=>z,()=>0);}};
+}

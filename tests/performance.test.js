@@ -85,7 +85,7 @@ test('Two detail stages overlap but publish in priority order; buildings start l
   const frame={...state,includeBuildings:true,rawMapDetail:true,renderBbox:{sw:{lat:47,lng:11},ne:{lat:47.02,lng:11.02}}};
   const run=loadMapLayers(frame,{endpoints:['https://concurrency.fixture'],
     request:async query=>{
-      const stage=query.includes('["building"]')?'buildings':query.includes('["highway"')?'roads':query.includes('["waterway"~')?'rivers':query.includes('forest')?'green':query.includes('node[')?'labels':'water';
+      const stage=query.includes('["building"]')?'buildings':query.includes('["highway"')?'roads':query.includes('way["waterway"~')?'rivers':query.includes('forest')?'green':query.includes('node[')?'labels':'water';
       started.push(stage);
       return new Promise(resolve=>pending.set(stage,()=>resolve({elements:[]})));
     },progress:update=>{if(update.snapshot)published.push(update.snapshot.status.completed.at(-1));}});
@@ -416,4 +416,14 @@ test('Retrying a split water query reuses its successful leaves and never repeat
   assert.equal(calls.filter(q=>q===calls[0]).length,1);
   assert.equal(calls.filter(q=>q===calls[1]).length,1);
   assert.equal(calls.length,6);
+});
+
+test('2D preview preserves proportions within a bounded bitmap on ultrawide displays',async()=>{
+  const {previewSize}=await import('../src/lib/preview2d.js');
+  assert.deepEqual(previewSize(980,620),[1960,1240]);
+  for(const [w,h] of [[5120,2880],[10000,1000],[1200,5200]]){
+    const [width,height]=previewSize(w,h);
+    assert.ok(width*height<=8388608 && Math.max(width,height)<=8192);
+    assert.ok(Math.abs(width/height-w/h)<.01);
+  }
 });

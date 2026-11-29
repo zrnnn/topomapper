@@ -19,6 +19,7 @@ import {LAYER_CHOICES,requestedStages,selectedLayers,layerWarning,incompleteMapL
 import {roadPoints} from './road-style.js';
 import {createCanvasPreview} from './preview2d.js';
 import {createWorkspaceStatus} from './workspace-status.js';
+import {waterDrawingOutlines} from './water-outlines.js';
 
 const PREVIEW_RESERVE_MS=30000;
 const TERRAIN_CACHE_BYTES=12*1024*1024;
@@ -605,13 +606,30 @@ export function initTopomapper() {
         $('loadMetrics').textContent=`${result.status.source} · ${(result.status.durationMs/1000).toFixed(1)} s map layers · ${(result.status.bytes/1048576).toFixed(2)} MB downloaded · ${result.status.pointStats?.points?.toLocaleString()||0} retained points.${timing?' '+timing+'. Cached requests do not add download bytes.':''}`;
         const osmBuildings=result.data.buildings.filter(b=>b.detailSource==='osm').length;
         if(state.loadLayers?.buildings){
-          const tileBuildings=result.data.buildings.filter(b=>b.detailSource!=='osm'&&b.detailSource!=='urban'&&!b.landmarkModel).length;
+          const tileBuildings=result.data.buildings.filter(b=>b.detailSource!=='osm'&&b.detailSource!=='urban'&&b.detailSource!=='census'&&!b.landmarkModel).length;
           const linked=result.data.buildings.filter(b=>b.landmarkModel).length;
-          $('loadMetrics').textContent+=` Buildings kept · ${osmBuildings.toLocaleString()} direct OpenStreetMap footprints · ${tileBuildings.toLocaleString()} vector footprints · ${linked.toLocaleString()} linked landmark models.`;
+          const rectangles=result.data.buildings.filter(b=>b.vectorRectangle&&!b.members).length;
+          const groups=result.data.buildings.filter(b=>b.members);
+          const grouped=groups.reduce((sum,b)=>sum+b.members,0);
+          $('loadMetrics').textContent+=` Buildings kept · ${osmBuildings.toLocaleString()} direct OpenStreetMap footprints · ${tileBuildings.toLocaleString()} vector footprints${rectangles?` (${rectangles.toLocaleString()} simplified rectangles)`:''} · ${linked.toLocaleString()} linked landmark models.`;
+          const inventory=result.status.buildingInventory;
+          if(inventory)$('loadMetrics').textContent+=` Checked ${inventory.observed.toLocaleString()} mapped building locations in ${inventory.done.length}/${inventory.done.length+inventory.pending.length} sections. Added ${(inventory.patches||0).toLocaleString()} neighborhood blocks around the detailed buildings.`;
+          if(inventory?.mergedGroups)$('loadMetrics').textContent+=` ${inventory.mergedGroups.toLocaleString()} constrained groups joined a nearby block.`;
+          if(inventory?.recoveredGroups)$('loadMetrics').textContent+=` ${inventory.recoveredGroups.toLocaleString()} groups fit at another mapped position or orientation.`;
+          if(inventory?.infillExtensions)$('loadMetrics').textContent+=` Extended blocks toward ${inventory.infillExtensions.toLocaleString()} more occupied sites.`;
+          if(inventory?.coveredGroups)$('loadMetrics').textContent+=` ${inventory.coveredGroups.toLocaleString()} other groups already contained modeled roofs.`;
+          if(inventory?.unplacedGroups)$('loadMetrics').textContent+=` ${inventory.unplacedGroups.toLocaleString()} groups had no free printable footprint. Select a smaller geographic area to show more individual buildings.`;
+          const survey=result.status.buildingSections;
+          if(survey)$('loadMetrics').textContent+=` Sampled ${survey.checked} of ${survey.total} city sections for print-scale OpenStreetMap footprints.`;
+          if(groups.length)$('loadMetrics').textContent+=` ${grouped.toLocaleString()} small mapped footprints are represented by ${groups.length.toLocaleString()} printable groups.`;
+        }
+        if(result.status.landmarkCoverage?.percent===100){
+          const found=result.status.landmarkCoverage.found;
+          $('loadMetrics').textContent+=` Landmark search covered the full frame. ${found} OpenStreetMap model ${found===1?'link':'links'} found.`;
         }
         if(result.status.buildingDetailNotice)$('loadMetrics').textContent+=' '+result.status.buildingDetailNotice;
         if(result.status.landmarkNotice)$('loadMetrics').textContent+=' '+result.status.landmarkNotice;
-        if(result.status.urbanBlocks)$('loadMetrics').textContent+=` ${result.status.urbanBlocks.toLocaleString()} estimated building blocks fill gaps in mapped urban areas.`;
+        if(result.status.urbanBlocks)$('loadMetrics').textContent+=` ${result.status.urbanBlocks.toLocaleString()} estimated blocks in built-up areas with coarse or missing footprint tiles.`;
         if(result.status.pointStats?.tolerance>0.2){
           $('loadMetrics').textContent+=` Dense geometry simplified to ${result.status.pointStats.tolerance.toFixed(2)} mm. Choose a smaller frame for finer boundaries.`;
         }
@@ -654,7 +672,7 @@ export function initTopomapper() {
 
     const searchInput = $('searchInp');
     const examples={
-      berlin:{name:'Berlin, Germany',bounds:[[13.09,52.34],[13.76,52.68]],width:240,height:200},
+      berlin:{name:'Berlin, Germany',bounds:[[13.088,52.338],[13.762,52.676]],width:240,height:200},
       manhattan:{name:'Manhattan, New York',bounds:[[-74.03,40.69],[-73.905,40.825]],width:200,height:240},
       matterhorn:{name:'Matterhorn, Alps',bounds:[[7.565,45.925],[7.752,46.024]],width:240,height:180},
       k2:{name:'K2, Karakoram',bounds:[[76.414,35.817],[76.608,35.948]],width:240,height:200},
@@ -2075,7 +2093,7 @@ export function initTopomapper() {
         water: () => {
           if(!state.osmData || !state.mapFeatures.waterAreas.enabled || !state.osmData.waterAreas.length) return '';
           let out = `<g id="waterAreas" inkscape:groupmode="layer" inkscape:label="Water" fill-rule="evenodd" fill="${state.mapFeatures.waterAreas.color}" fill-opacity="${toUnitOpacity(state.mapFeatures.waterAreas.opacity)}">`;
-          areaPaths(state.osmData.waterAreas).forEach((d) => {
+          areaPaths(waterDrawingOutlines(state.osmData.waterAreas)).forEach((d) => {
             if(d) out += `<path d="${d}"/>`;
           });
           return out + `</g>`;
@@ -2192,7 +2210,7 @@ export function initTopomapper() {
             clipBuildings(state.osmData.greenAreas,clipPoly).forEach(area=>area.polygons.forEach(polygon=>polygon.forEach(ring=>writePolyline('GREEN_AREAS',ring,state.mapFeatures.greenAreas.color,true))));
           }
           if(state.mapFeatures.waterAreas.enabled) {
-            clipBuildings(state.osmData.waterAreas,clipPoly).forEach(area=>area.polygons.forEach(polygon=>polygon.forEach(ring=>writePolyline('WATER_AREAS',ring,state.mapFeatures.waterAreas.color,true))));
+            clipBuildings(waterDrawingOutlines(state.osmData.waterAreas),clipPoly).forEach(area=>area.polygons.forEach(polygon=>polygon.forEach(ring=>writePolyline('WATER_AREAS',ring,state.mapFeatures.waterAreas.color,true))));
           }
           if(state.mapFeatures.rivers.enabled) {
             state.osmData.waterLines.forEach(line => {
