@@ -1,8 +1,19 @@
-# Topomapper
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/wordmark-dark.svg">
+    <img src="static/wordmark.svg" width="270" alt="Topomapper">
+  </picture>
+</h1>
 
 Turn a place into a map you can make. Draw a frame around a mountain, city or coastline, then create layered artwork for paper, a laser or a pen plotter, or a relief model for a 3D printer. Topomapper runs in your browser. The default data sources work without an account.
 
-**[Open Topomapper](https://zrnnn.github.io/topomapper/)** · [What's new in 0.7.1](docs/release-notes.md) · [All releases](https://github.com/zrnnn/topomapper/releases)
+**[Open Topomapper](https://zrnnn.github.io/topomapper/)** · [What's new in 0.7.2](docs/release-notes.md) · [All releases](https://github.com/zrnnn/topomapper/releases)
+
+## Can I sell maps or prints?
+
+Starting with **v0.7.2**, you can use Topomapper to make a gift, teach a class or share a free hobby project. Selling digital maps, engravings or 3D prints made with this version, taking paid commissions, or offering the editor as a commercial service requires **prior written permission** from the maintainer. You can [request permission through the project](https://github.com/zrnnn/topomapper/issues/new).
+
+These terms cover the use of Topomapper and its project-owned materials. Keep the applicable map and landmark credits when sharing your work. Earlier releases through v0.7.1 retain their MIT permissions. [Read the full license](LICENSE)
 
 ## 1. Choose your area
 
@@ -76,4 +87,4 @@ The location index covers 576 building models from **Codriver / 9570-6198 Québe
 
 Your browser requests map and elevation data for the selected area, caches reusable geographic data locally and generates the download. Keep the applicable source credits with published maps. The app lists the providers used under **Data sources & credits**.
 
-Map data and cartography come from [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), [OpenFreeMap](https://openfreemap.org/), [OpenMapTiles](https://openmaptiles.org/), [VersaTiles](https://versatiles.org/) and [OpenTopoMap](https://opentopomap.org/about). Elevation sources include [Mapzen terrain and its source credits](https://github.com/tilezen/joerd/blob/master/docs/attribution.md), [Mapterhorn](https://mapterhorn.com/attribution/) and [Open-Elevation](https://open-elevation.com/). Interface icons are from [Lucide](https://lucide.dev/). The application code uses the [MIT license](LICENSE).
+Map data and cartography come from [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), [OpenFreeMap](https://openfreemap.org/), [OpenMapTiles](https://openmaptiles.org/), [VersaTiles](https://versatiles.org/) and [OpenTopoMap](https://opentopomap.org/about). Elevation sources include [Mapzen terrain and its source credits](https://github.com/tilezen/joerd/blob/master/docs/attribution.md), [Mapterhorn](https://mapterhorn.com/attribution/) and [Open-Elevation](https://open-elevation.com/). Interface icons are from [Lucide](https://lucide.dev/).

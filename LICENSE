@@ -1,3 +1,55 @@
+Topomapper Noncommercial License 1.0
+Copyright (c) 2026 zrnnn
+
+Scope
+These terms apply to the Topomapper editor and to the code, documentation
+and artwork that zrnnn distributes under this license, starting with
+Topomapper 0.7.2. Using the hosted editor is subject to the same terms.
+
+What you may do
+You may use Topomapper for noncommercial projects, including making gifts,
+teaching a class and sharing maps, digital models or prints for free for a
+noncommercial purpose. You may copy, study, modify, host and redistribute
+the software and documentation for a noncommercial purpose. Keep this
+license and the applicable copyright and attribution notices with copies
+and substantial portions. Identify modified versions as your own changes.
+
+Commercial use requires prior written permission from zrnnn
+Do not use the editor, software or a modified copy for commercial purposes
+without that permission. This includes producing maps, digital downloads,
+engravings or physical prints for sale, fulfilling paid commissions,
+providing a paid map-making service, or using the tool to promote a business.
+The permission to use Topomapper also requires that you do not offer for sale
+or sell maps, files or physical products you make using this version without
+prior written permission. Contact the maintainer through
+https://github.com/zrnnn/topomapper to request permission.
+
+Brand and third-party material
+You may retain the Topomapper name and Alpine Bend logo to identify and
+credit this project. Separate permission is required to use them as the
+brand of another product or service. Do not imply official endorsement.
+
+This license governs use of Topomapper. You retain your rights in your
+own contributions to a map. OpenStreetMap data, elevation data, landmark
+models, fonts, icons, software dependencies and other third-party material
+remain under their respective terms. Preserve any credits required for a
+map you share. Rights you receive independently from those sources, rights
+in the public domain and rights provided by applicable law are unaffected.
+
+Earlier releases
+Topomapper through v0.7.1 was distributed under the MIT license. Permissions
+already granted for that material continue, including commercial use under
+MIT. These new terms do not reach maps or prints made with those releases.
+The original notice for previously MIT-licensed material appears below.
+
+Warranty
+To the extent permitted by law, Topomapper is provided as is, without
+warranty of any kind. The authors and copyright holders disclaim liability
+for claims or damages arising from use of the software to the extent
+permitted by law.
+
+----- Historical notice for previously MIT-licensed material -----
+
 MIT License
 
 Copyright (c) 2026 zrnnn

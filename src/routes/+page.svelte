@@ -79,8 +79,7 @@
 
 <header class="top-header">
   <a class="top-brand" href={base + '/'} aria-label="Topomapper home">
-    <img class="brand-icon" src={base+'/favicon.svg'} alt="" width="38" height="38" />
-    <span class="brand-wordmark">Topomapper</span>
+    <img class="studio-wordmark" src={base+'/wordmark.svg'} alt="" width="417" height="96" />
   </a>
   <a class="studio-help" title={`Topomapper ${version} user guide`} href="https://github.com/zrnnn/topomapper#readme" target="_blank" rel="noopener noreferrer">
     <BookOpen size={17} aria-hidden="true" /><span>User guide</span>
@@ -102,6 +101,7 @@
       <div class="step-intro">
         <h1 id="areaHeading" tabindex="-1">Choose an area</h1>
         <p>Search for a place or move the map. The outline shows what will be included.</p>
+        <p class="use-notice">For noncommercial projects. <a href={base + '/terms.txt'} target="_blank" rel="noopener noreferrer">Use terms</a></p>
       </div>
       <div class="group">
         <label class="ui-label" for="searchInp">Location</label>
@@ -261,6 +261,7 @@
         <button id="retryPreviewGeneration" class="btn-secondary" type="button">Retry loading this area</button>
       </div>
       <div class="step-content" data-step="3">
+        <p class="control-help use-notice">Making maps or prints for sale requires prior written permission. <a href={base + '/terms.txt'} target="_blank" rel="noopener noreferrer">Read the use terms</a>.</p>
         <p id="exportCoverageWarning" class="coverage-warning" role="status" hidden></p>
         <section class="model-download mode-3d" aria-labelledby="modelDownloadHeading">
           <h3 id="modelDownloadHeading" class="visually-hidden">3D file formats</h3>
