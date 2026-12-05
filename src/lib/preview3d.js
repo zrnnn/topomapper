@@ -2,6 +2,24 @@ import * as THREE from 'three';
 import {linearColor,previewBuffers} from './preview-buffers.js';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 
+function studioFloor(){
+  const geometry=new THREE.PlaneGeometry(1,1,16,16);
+  const positions=geometry.getAttribute('position'),colors=[];
+  for(let i=0;i<positions.count;i++){
+    const distance=Math.hypot(positions.getX(i),positions.getY(i));
+    colors.push(1,1,1,1-THREE.MathUtils.smoothstep(distance,.24,.48));
+  }
+  geometry.setAttribute('color',new THREE.Float32BufferAttribute(colors,4));
+  // Diffuse light gives the surface a matte finish. Fill light keeps the
+  // contact shadow soft, and the distant edge fades into the studio sky.
+  const material=new THREE.MeshLambertMaterial({
+    color:0x9a9996,emissive:0xc4c2bd,vertexColors:true,transparent:true,depthWrite:false
+  });
+  const floor=new THREE.Mesh(geometry,material);
+  floor.receiveShadow=true;
+  return floor;
+}
+
 export function createModelPreview(container,onZoom=()=>{}) {
   const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
   renderer.setPixelRatio(Math.min(devicePixelRatio,2));
@@ -21,8 +39,7 @@ export function createModelPreview(container,onZoom=()=>{}) {
   const shadowSize=container.clientWidth<700?1024:2048;
   light.shadow.mapSize.set(shadowSize,shadowSize);
   scene.add(light,light.target);
-  const floor=new THREE.Mesh(new THREE.PlaneGeometry(1,1),new THREE.ShadowMaterial({opacity:.115,depthWrite:false}));
-  floor.receiveShadow=true;
+  const floor=studioFloor();
   scene.add(floor);
   let object,displayLayers,fitDistance=0;
   const viewDirection=new THREE.Vector3(.9,-1.2,1.4).normalize();
@@ -33,8 +50,10 @@ export function createModelPreview(container,onZoom=()=>{}) {
       // panning. A long fixed frustum loses precision at thin color inlays.
       const {center,radius}=object.geometry.boundingSphere;
       const depth=offset.subVectors(center,camera.position).dot(camera.getWorldDirection(forward));
-      camera.near=Math.max(.02,depth-radius*1.05);
-      camera.far=Math.max(camera.near+1,depth+radius*3);
+      const clearance=camera.position.z-floor.position.z;
+      const modelNear=depth-radius*1.05;
+      camera.near=Math.max(.02,clearance>0?Math.min(modelNear,clearance*.5):modelNear);
+      camera.far=Math.max(camera.near+1,depth+radius*3,controls.getDistance()+floor.scale.x);
       camera.updateProjectionMatrix();
     }
     renderer.render(scene,camera);
@@ -102,7 +121,7 @@ export function createModelPreview(container,onZoom=()=>{}) {
       light.shadow.normalBias=r*.00028;
       light.shadow.bias=-.00006;
       floor.position.set(center.x,center.y,geometry.boundingBox.min.z-THREE.MathUtils.clamp(r*.012,.6,2.4));
-      floor.scale.setScalar(5*r);
+      floor.scale.setScalar(52*r);
       renderer.shadowMap.needsUpdate=true;
       scene.add(object);
       fitDistance=0;
