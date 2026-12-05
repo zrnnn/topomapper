@@ -1,17 +1,46 @@
 // Work at the common binary STL coordinate precision. Indexed formats can
 // distinguish edges with equal coordinates, while STL readers weld them.
-function coincidentEdges(positions,triangles){
-  const groups=new Map(),canonical=new Int32Array(positions.length/3),duplicates=new Set();
-  for(let i=0;i<canonical.length;i++){
-    const j=i*3,key=positions[j]+','+positions[j+1]+','+positions[j+2];
-    if(groups.has(key)){
-      canonical[i]=groups.get(key);
-      duplicates.add(canonical[i]);
-    }else{
-      groups.set(key,i);
-      canonical[i]=i;
+export function fileMeshPositions(mesh,{basePlane=true}={}){
+  const positions=new Float32Array(mesh.vertices??mesh.v.length*3);
+  if(!mesh.vertices)mesh.v.forEach((point,index)=>positions.set(point,index*3));
+  // Keep numerical noise at the base from disguising a shared edge in
+  // readers that weld coordinates rounded to eight decimal places.
+  if(basePlane)for(let i=2;i<positions.length;i+=3)if(Math.abs(positions[i])<5e-9)positions[i]=0;
+  return positions;
+}
+
+export function visitCoincidentVertices(positions,visit){
+  const count=positions.length/3;
+  if(count<2)return false;
+  const bits=new Uint32Array(positions.buffer,positions.byteOffset,positions.length);
+  const table=new Uint32Array(2**Math.ceil(Math.log2(count*2)));
+  const mask=table.length-1;
+  for(let id=0;id<count;id++){
+    const offset=id*3,x=positions[offset],y=positions[offset+1],z=positions[offset+2];
+    // Hash the file-precision coordinates and treat both signs of zero alike.
+    const hash=Math.imul(x?bits[offset]:0,0x9e3779b1)
+      ^Math.imul(y?bits[offset+1]:0,0x85ebca77)^Math.imul(z?bits[offset+2]:0,0xc2b2ae3d);
+    let slot=Math.imul(hash^(hash>>>16),0x7feb352d)&mask;
+    let previous=table[slot];
+    while(previous){
+      const start=(previous-1)*3;
+      if(x===positions[start]&&y===positions[start+1]&&z===positions[start+2])break;
+      slot=(slot+1)&mask;
+      previous=table[slot];
     }
+    if(previous){
+      if(visit(id,previous-1))return true;
+    }else table[slot]=id+1;
   }
+  return false;
+}
+
+function coincidentEdges(positions,triangles){
+  const canonical=Uint32Array.from({length:positions.length/3},(_,id)=>id),duplicates=new Set();
+  visitCoincidentVertices(positions,(id,original)=>{
+    canonical[id]=original;
+    duplicates.add(original);
+  });
   if(!duplicates.size)return [];
   const seen=new Map(),contacts=[];
   for(const face of triangles)if(face)for(let i=0;i<3;i++){
@@ -25,10 +54,22 @@ function coincidentEdges(positions,triangles){
   return contacts;
 }
 
+// Store the original face indices in a compact range for each vertex. A
+// repair can discover new neighbors as it goes, without rescanning the mesh.
+function indexIncidentFaces(triangles,vertexCount){
+  const offsets=new Uint32Array(vertexCount+1);
+  for(const face of triangles)for(const id of face)offsets[id+1]++;
+  for(let id=1;id<offsets.length;id++)offsets[id]+=offsets[id-1];
+  const cursors=offsets.slice(0,vertexCount),indices=new Uint32Array(offsets[vertexCount]);
+  triangles.forEach((face,index)=>{
+    for(const id of face)indices[cursors[id]++]=index;
+  });
+  return {offsets,indices};
+}
+
 export function repairMeshSeams(mesh,{stl=false}={}){
   const {v,t,colors}=mesh;
-  const positions=new Float32Array(v.length*3);
-  for(let i=0;i<v.length;i++)positions.set(v[i],i*3);
+  const positions=fileMeshPositions(mesh,{basePlane:stl});
   const collapsed=([a,b,c])=>{
     a*=3;b*=3;c*=3;
     const ux=positions[b]-positions[a],uy=positions[b+1]-positions[a+1],uz=positions[b+2]-positions[a+2];
@@ -39,30 +80,27 @@ export function repairMeshSeams(mesh,{stl=false}={}){
     a*=3;b*=3;
     return (positions[a]-positions[b])**2+(positions[a+1]-positions[b+1])**2+(positions[a+2]-positions[b+2])**2;
   };
-  const incident=new Map(),pending=[];
-  for(let i=0;i<t.length;i++)if(collapsed(t[i])){
-    pending.push(i);
-    for(const id of t[i])if(!incident.has(id))incident.set(id,new Set());
-  }
+  const pending=[];
+  for(let i=0;i<t.length;i++)if(collapsed(t[i]))pending.push(i);
   const contacts=stl?coincidentEdges(positions,t):[];
   if(!pending.length&&!contacts.length)return mesh;
-  for(const edge of contacts)for(const id of edge)if(!incident.has(id))incident.set(id,new Set());
+  const {offsets,indices}=indexIncidentFaces(t,v.length);
+  const incident=new Map();
   const faces=t.slice();
   const moved=new Map();
-  for(let i=0;i<faces.length;i++)for(const id of faces[i])incident.get(id)?.add(i);
   function star(id){
-    if(!incident.has(id)){
-      const indexes=new Set();
-      for(let i=0;i<faces.length;i++)if(faces[i]?.includes(id))indexes.add(i);
+    let indexes=incident.get(id);
+    if(!indexes){
+      indexes=new Set(indices.subarray(offsets[id],offsets[id+1]));
       incident.set(id,indexes);
     }
-    return incident.get(id);
+    return indexes;
   }
   function setFace(index,face){
-    for(const id of faces[index])incident.get(id)?.delete(index);
+    for(const id of faces[index])star(id).delete(index);
     faces[index]=face;
     if(!face)return;
-    for(const id of face)incident.get(id)?.add(index);
+    for(const id of face)star(id).add(index);
     if(collapsed(face))pending.push(index);
   }
   function collapseEdge(a,b){

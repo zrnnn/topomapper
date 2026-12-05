@@ -1,6 +1,7 @@
 import {PRINT_DETAIL_MM} from './area-plan.js';
 import { createGeometry } from './geometry.js';
-export const ULTRA_MESH_RESOLUTION=600;
+import {ULTRA_MESH_RESOLUTION} from './model-settings.js';
+export {ULTRA_MESH_RESOLUTION} from './model-settings.js';
 const STANDARD_MESH_LIMIT=240;
 const rectangular=shape=>['rect','sq','din_l','din_p'].includes(shape);
 export function meshResolution(state,setting,{layered=false,layerPoints=0}={}){
@@ -30,32 +31,76 @@ export function createTerrainSurface(state,{resolution=160,targetHeight=10,base=
   const rows=scale?(isRectangle?Math.ceil(state.hMm/step)+1:res+1):2;
   const stepX=state.wMm/(cols-1),stepY=state.hMm/(rows-1);
   let grid=new Float32Array(rows*cols);
+  let diagonals;
   if(scale){
+    const cellsX=cols-1,cellsY=rows-1;
     for(let r=0;r<rows;r++)for(let c=0;c<cols;c++)grid[r*cols+c]=getZInterpolated(c/(cols-1),r/(rows-1));
-    for(let i=0;i<2;i++)grid=smoothPass(grid,rows,cols);
+    // When the source resolves half-steps in both axes, filter within the
+    // footprint of each print sample. Two passes across coarse mesh vertices
+    // would blur a narrow summit across several millimetres of the print.
+    let centres;
+    if(state.terrainData.cols-1>=2*cellsX && state.terrainData.rows-1>=2*cellsY){
+      centres=new Float32Array(cellsX*cellsY);
+      for(let r=0;r<cellsY;r++)for(let c=0;c<cellsX;c++)centres[r*cellsX+c]=getZInterpolated((c+.5)/cellsX,(r+.5)/cellsY);
+      for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+        const i=r*cols+c,j=r*cellsX+c;
+        const edgeX=c===0||c===cellsX,edgeY=r===0||r===cellsY;
+        if(edgeX&&edgeY)continue;
+        let surrounding;
+        if(edgeX)surrounding=(getZInterpolated(c/cellsX,(r-.5)/cellsY)+getZInterpolated(c/cellsX,(r+.5)/cellsY))/2;
+        else if(edgeY)surrounding=(getZInterpolated((c-.5)/cellsX,r/cellsY)+getZInterpolated((c+.5)/cellsX,r/cellsY))/2;
+        else surrounding=(centres[j]+centres[j-1]+centres[j-cellsX]+centres[j-cellsX-1])/4;
+        grid[i]=(grid[i]+surrounding)/2;
+      }
+    }else{
+      for(let i=0;i<2;i++)grid=smoothPass(grid,rows,cols,true);
+    }
+    // At draft/preview resolution the DEM can resolve a crest running through
+    // a cell. Pick the diagonal that best reproduces its measured centre.
+    // Keep ties and sub-micron differences stable on planar city terrain.
+    if(state.terrainData.cols>cols || state.terrainData.rows>rows){
+      diagonals=new Uint8Array((rows-1)*(cols-1));
+      for(let r=0;r<rows-1;r++)for(let c=0;c<cols-1;c++){
+        const i=r*cols+c;
+        const first=(grid[i+1]+grid[i+cols])/2,second=(grid[i]+grid[i+cols+1])/2;
+        if(Math.abs(first-second)*scale<=.001)continue;
+        const centre=centres?.[r*cellsX+c]??getZInterpolated((c+.5)/cellsX,(r+.5)/cellsY);
+        if((Math.abs(first-centre)-Math.abs(second-centre))*scale>.001)diagonals[r*(cols-1)+c]=1;
+      }
+    }
     conditionGrid?.(grid,{rows,cols,stepX,stepY});
   }
+  const alternate=(r,c)=>diagonals?.[r*(cols-1)+c]===1;
+  const vertexHeight=(r,c)=>base+grid[r*cols+c]*scale;
   const heightAt=(x,y)=>{
     const gx=Math.max(0,Math.min(cols-1,x/stepX));
     const gy=Math.max(0,Math.min(rows-1,y/stepY));
     const c=Math.min(cols-2,Math.floor(gx)),r=Math.min(rows-2,Math.floor(gy));
     const u=gx-c,v=gy-r,i=r*cols+c;
     // Interpolate the same diagonal and planes that the surface is meshed with.
+    if(alternate(r,c)){
+      const relief=v<=u?grid[i]*(1-u)+grid[i+1]*(u-v)+grid[i+cols+1]*v
+        :grid[i]*(1-v)+grid[i+cols]*(v-u)+grid[i+cols+1]*u;
+      return base+relief*scale;
+    }
     const relief=u+v<=1
       ? grid[i]*(1-u-v)+grid[i+1]*u+grid[i+cols]*v
       : grid[i+cols+1]*(u+v-1)+grid[i+cols]*(1-u)+grid[i+1]*(1-v);
     return base+relief*scale;
   };
-  return {rows,cols,stepX,stepY,heightAt};
+  return {rows,cols,stepX,stepY,heightAt,vertexHeight,alternate};
 }
 
 function rectangularTerrain(surface){
-  const {rows,cols,stepX,stepY,heightAt}=surface;
+  const {rows,cols,stepX,stepY,vertexHeight,alternate}=surface;
   const v=[],t=[];
   for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
     const a=r*cols+c;
-    v.push([stepX*c,stepY*r,heightAt(stepX*c,stepY*r)]);
-    if(c+1<cols && r+1<rows)t.push([a,a+1,a+cols],[a+1,a+cols+1,a+cols]);
+    v.push([stepX*c,stepY*r,vertexHeight(r,c)]);
+    if(c+1<cols && r+1<rows){
+      if(alternate(r,c))t.push([a,a+1,a+cols+1],[a,a+cols+1,a+cols]);
+      else t.push([a,a+1,a+cols],[a+1,a+cols+1,a+cols]);
+    }
   }
   // A flat base needs only a rim and a centre. Walk its boundary once.
   const rim=[];
@@ -111,12 +156,14 @@ export function buildTerrainMesh(state, options={}){
       if(nearX**2+nearY**2>outerRadius**2+1e-9)continue;
       const farX=Math.max(Math.abs(x0-cx),Math.abs(x1-cx)),farY=Math.max(Math.abs(y0-cy),Math.abs(y1-cy));
       const left=[x0,y0],right=[x1,y0],lower=[x0,y1],corner=[x1,y1];
+      const alternate=surface.alternate(row,col);
       if(farX**2+farY**2<=innerRadius**2){
         const a=vertex(left),b=vertex(right),c=vertex(lower),d=vertex(corner);
-        appendTriangle(a,b,c);appendTriangle(b,d,c);
+        if(alternate){appendTriangle(a,b,d);appendTriangle(a,d,c);}
+        else{appendTriangle(a,b,c);appendTriangle(b,d,c);}
       }else{
-        appendPolygon(clipPolygon([left,right,lower],frame));
-        appendPolygon(clipPolygon([right,corner,lower],frame));
+        appendPolygon(clipPolygon([left,right,alternate?corner:lower],frame));
+        appendPolygon(clipPolygon([alternate?left:right,corner,lower],frame));
       }
     }
     // Only the rim needs bottom vertices. Use the exact boundary edges of the
@@ -151,9 +198,9 @@ export function terrainBand(terrain,upper,lower){
   return {v,t};
 }
 
-export function manifoldMesh(engine,mesh){
+export function manifoldMesh(engine,mesh,triangleRuns){
   const positions=new Float32Array(mesh.v.length*3),triangles=new Uint32Array(mesh.t.length*3);
   mesh.v.forEach((point,i)=>positions.set(point,i*3));
   mesh.t.forEach((face,i)=>triangles.set(face,i*3));
-  return new engine.Manifold(new engine.Mesh({numProp:3,vertProperties:positions,triVerts:triangles}));
+  return new engine.Manifold(new engine.Mesh({numProp:3,vertProperties:positions,triVerts:triangles,...triangleRuns}));
 }

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Location pin</title>
+  <desc>A terracotta pin set above a gridded map tile.</desc>
+  <g fill="none" stroke="#554738" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(0 4) scale(1)"><ellipse cx="64" cy="103" rx="43" ry="6" fill="#9b795a" stroke="none" opacity=".18"/><path d="M14 68v11q0 3 6 6l37 19q6 3 12 0l38-21q6-3 6-7V64L63 88Z" fill="#cb9d77"/><path d="M63 93v13q3 0 6-2l38-21q6-3 6-7V64Z" fill="#b98364" stroke="none"/><path d="M14 67q0-2 6-5l37-21q6-3 12 0l39 20q10 5 0 11L69 94q-6 3-12 0L19 75q-6-3-5-8Z" fill="#e6dfc3"/><path d="M20 78l17 9m7 4 14 7m17-1 15-8m6-4 9-5" fill="none" stroke="#a57053" stroke-width="1.2"/></g><path d="M40 58l41 22m-23-32 40 22M38 81l51-28m-32 37 44-23" fill="none" stroke="#ab9778" stroke-width="1.2"/><ellipse cx="64" cy="73" rx="13" ry="4" fill="#aa8c6b" stroke="none" opacity=".26"/><path d="M64 74C61 68 44 53 44 42a20 20 0 0 1 40 0c0 11-17 26-20 32Z" fill="#d2856d"/><ellipse cx="64" cy="42" rx="7" ry="7" fill="#fae8c2" stroke="#554738" /><path d="M48 40q1-8 7-12" fill="none" stroke="#f5c2a3" stroke-width="1.9"/>
+  </g>
+</svg>

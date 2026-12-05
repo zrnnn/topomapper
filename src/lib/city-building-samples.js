@@ -54,7 +54,7 @@ function sectionQuery(sections,perimeter){
   return '[out:json][maxsize:67108864][timeout:18];'+statements.join('');
 }
 
-export async function sampleCityBuildings({state,perimeter,previous,load,accept,report,signal}){
+export async function sampleCityBuildings({state,perimeter,previous,load,accept,report,signal,firstBatchSize=8}){
   const sections=cityBuildingSections(state);
   const signature=JSON.stringify([state.renderBbox,state.shape,state.wMm,state.hMm,perimeter,state.mapFeatures.buildings.minArea]);
   const pending=[];
@@ -62,7 +62,8 @@ export async function sampleCityBuildings({state,perimeter,previous,load,accept,
     pending.push(...previous.pending);
   }else{
     const cells=sections.map((bounds,index)=>({bounds,index,depth:0}));
-    for(let i=0;i<cells.length;i+=8)pending.push(cells.slice(i,i+8));
+    if(cells.length)pending.push(cells.slice(0,firstBatchSize));
+    for(let i=firstBatchSize;i<cells.length;i+=8)pending.push(cells.slice(i,i+8));
   }
   const deferred=[];
   const coverage=()=>{
@@ -81,7 +82,7 @@ export async function sampleCityBuildings({state,perimeter,previous,load,accept,
       result=await load(sectionQuery(batch.map(cell=>cell.bounds),perimeter),signal,message=>report(status+' · '+message));
     }catch(error){
       const failure=mapFailure(error);
-      reason=error.message;
+      reason=error.name==='TimeoutError'?'OpenStreetMap did not finish this building batch within its time allowance':error.message;
       const queryLimit=failure==='size' || (failure==='timeout' && error.splitRecommended===true);
       if(signal.aborted || !queryLimit || error.splitRecommended===false){
         pending.unshift(batch);

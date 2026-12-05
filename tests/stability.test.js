@@ -160,7 +160,7 @@ test('A corrupted elevation patch triggers fallback while gradual high relief su
   const gradual=normalizeTerrain([44,700,1420,640,1300,2021,1290,1940,2700],3,3,'smooth source');
   const reports=[];
   const neighborhood={sw:{lat:35,lng:135},ne:{lat:35.001,lng:135.001}};
-  const result=await loadTerrain(neighborhood,{primary:async()=>corrupt,secondary:async()=>gradual,progress:text=>reports.push(text)});
+  const result=await loadTerrain(neighborhood,{primary:async()=>corrupt,secondary:async()=>gradual,progress:update=>reports.push(update.detail)});
   assert.equal(result,gradual);
   assert.match(reports.join(' '),/Abrupt elevation jumps.*Looking for another/);
 });

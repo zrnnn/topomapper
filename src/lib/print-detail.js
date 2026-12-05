@@ -1,15 +1,10 @@
 import {boxRing,facadeFrame} from './building-shapes.js';
 import {ringBounds} from './geometry.js';
 import {isMinorRoad,roadClassScale} from './road-style.js';
-import {MAP_DETAIL_MULTIPLIER} from './area-plan.js';
+import {MAP_DETAIL_MULTIPLIER,metresPerPrintMm,MIN_PRINT_WIDTH_MM} from './area-plan.js';
 import {hasHeightEvidence} from './estimated-height.js';
 
-export const MIN_PRINT_WIDTH_MM=.4;
-
-export function metresPerPrintMm(bounds, width) {
-  const latitude=(bounds.sw.lat+bounds.ne.lat)*Math.PI/360;
-  return (bounds.ne.lng-bounds.sw.lng)*Math.PI/180*6371008.8*Math.cos(latitude)/width;
-}
+export {metresPerPrintMm,MIN_PRINT_WIDTH_MM} from './area-plan.js';
 
 export function printDetail(state, width=state.wMm) {
   const metresPerMm=metresPerPrintMm(state.renderBbox,width);

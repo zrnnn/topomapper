@@ -76,3 +76,21 @@ test('Time limits preserve the last successful batch and a byte limit stops furt
   assert.equal(limited.checked,8);
   assert.deepEqual(limited.pending,result.pending);
 });
+
+test('A smaller cold batch samples all four quarters and a timeout keeps its checkpoints',async()=>{
+  const visited=[];
+  const result=await sampleCityBuildings({...options,firstBatchSize:4,load:async query=>{
+    visited.push(boxes(query));
+    if(visited.length>1)throw new DOMException('signal timed out','TimeoutError');
+    return {elements:[]};
+  }});
+  assert.equal(visited[0].length,4);
+  const {sw,ne}=state.renderBbox;
+  assert.equal(new Set(visited[0].map(box=>{
+    const [south,west]=box.split(',').map(Number);
+    return Number(south>=(sw.lat+ne.lat)/2)*2+Number(west>=(sw.lng+ne.lng)/2);
+  })).size,4);
+  assert.equal(result.checked,4);
+  assert.equal(result.pending.flat().length,252);
+  assert.match(result.reason,/OpenStreetMap.*building batch.*time allowance/);
+});

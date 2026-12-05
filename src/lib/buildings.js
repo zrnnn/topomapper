@@ -2,6 +2,7 @@ import {footprintBounds,footprintIndex} from './footprint-index.js';
 import {facadeFrame} from './building-shapes.js';
 import polygonClipping from 'polygon-clipping';
 import {simplifyPolyline,ringBounds} from './geometry.js';
+import {lineRings} from './road-style.js';
 
 // Reuse the relation assembler for landcover, retaining inner rings (islands).
 export function parseAreas(elements, project, predicate, attributes) {
@@ -28,6 +29,34 @@ export function buildingUse(tags={}){
 const same = (a,b) => Math.hypot(a[0]-b[0],a[1]-b[1]) < 1e-6;
 const area = ring => ring.reduce((sum,p,i)=>{const q=ring[(i+1)%ring.length];return sum+p[0]*q[1]-q[0]*p[1];},0)/2;
 export const footprintArea = polygon => Math.max(0,Math.abs(area(polygon[0]||[]))-polygon.slice(1).reduce((sum,ring)=>sum+Math.abs(area(ring)),0));
+
+// Work in final print millimetres, before subtracting retained building parts.
+// Keep the exterior fixed. Tiny light wells can close, while a large court in a
+// thin perimeter block only gives up enough room for a printable roof band.
+export function printableCourtyards(building, width) {
+  if(building.landmarkModel || !building.polygons.some(p=>p.length>1))return building;
+  const perimeter=ring=>ring.slice(1).reduce((sum,p,i)=>sum+Math.hypot(p[0]-ring[i][0],p[1]-ring[i][1]),0);
+  const printable=ring=>facadeWidth(ring)>=width && Math.abs(area(ring))>=width*width;
+  const polygons=building.polygons.map(polygon=>{
+    if(polygon.length<2)return polygon;
+    const [outer,...holes]=polygon;
+    const thin=2*footprintArea(polygon)<width*polygon.reduce((sum,r)=>sum+perimeter(r),0);
+    if(!thin && holes.every(printable))return polygon;
+    const kept=holes.filter(printable);
+    if(!thin || !kept.length)return [outer,...kept];
+    const collar=lineRings([{points:outer,widthMm:2*width}]).map(r=>[r]);
+    try {
+      const interior=polygonClipping.difference(kept.map(r=>[r]),...collar);
+      // Reconstruct from the exterior so islands inside a complex court keep
+      // their topology. Leave ambiguous input to the usual footprint repair.
+      if(interior.some(p=>p.length!==1))return polygon;
+      const courts=interior.map(p=>p[0]).filter(printable);
+      return [outer,...courts.map(r=>area(r)*area(outer)>0?r.reverse():r)];
+    }catch{return polygon;}
+  });
+  if(polygons.every((p,i)=>p===building.polygons[i]))return building;
+  return {...building,polygons,footprint:polygons.reduce((n,p)=>n+footprintArea(p),0)};
+}
 
 export function isLandmark(tags) {
   return Boolean(tags.wikidata || (tags.heritage && tags.heritage !== 'no') ||
@@ -338,12 +367,54 @@ export function parseBuildings(elements, project, attributes) {
   return result;
 }
 
+// A four-corner axis-aligned ring can be clipped by intersecting its extents.
+// Validate the full perimeter so courtyards, trapezoids and crossed rings
+// always go through the general polygon operation.
+function rectangleBounds(ring) {
+  if(ring.length!==4 && ring.length!==5)return null;
+  const [a,b,c,d,end=a]=ring;
+  if(end[0]!==a[0] || end[1]!==a[1] || a[0]===c[0] || a[1]===c[1])return null;
+  const horizontal=a[1]===b[1] && b[0]===c[0] && c[1]===d[1] && d[0]===a[0];
+  const vertical=a[0]===b[0] && b[1]===c[1] && c[0]===d[0] && d[1]===a[1];
+  if(!(horizontal || vertical) || ![...a,...c].every(Number.isFinite))return null;
+  return {left:Math.min(a[0],c[0]),right:Math.max(a[0],c[0]),top:Math.min(a[1],c[1]),bottom:Math.max(a[1],c[1])};
+}
+
 export function clipBuildings(buildings, clipPolygon, onOmitted=()=>{}) {
+  const rectangle=rectangleBounds(clipPolygon);
   const clip=[clipPolygon.concat([clipPolygon[0]])];
+  const edges=clipPolygon.map(([x,y],i)=>{
+    const [u,v]=clipPolygon[(i+1)%clipPolygon.length],dx=u-x,dy=v-y;
+    return {x,y,dx,dy,margin:Math.hypot(dx,dy)*1e-8};
+  });
+  function strictlyInside(polygons){
+    if(edges.length<3)return false;
+    let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+    for(const polygon of polygons)for(const ring of polygon)for(const [x,y] of ring){
+      minX=Math.min(minX,x);minY=Math.min(minY,y);
+      maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);
+    }
+    if(!Number.isFinite(minX+minY+maxX+maxY))return false;
+    // Test the corner closest to each edge. Fully interior records do not
+    // need the frame's edges added to the polygon sweep.
+    return edges.every(({x,y,dx,dy,margin})=>
+      dx*((dx<0?maxY:minY)-y)-dy*((dy<0?minX:maxX)-x)>margin);
+  }
   return buildings.flatMap(building=>{
+    if(rectangle && building.polygons.length===1 && building.polygons[0].length===1){
+      const bounds=rectangleBounds(building.polygons[0][0]);
+      if(bounds){
+        const x=Math.max(rectangle.left,bounds.left),y=Math.max(rectangle.top,bounds.top);
+        const X=Math.min(rectangle.right,bounds.right),Y=Math.min(rectangle.bottom,bounds.bottom);
+        if(x>=X || y>=Y)return [];
+        return [{...building,polygons:[[[[x,y],[X,y],[X,Y],[x,Y],[x,y]]]]}];
+      }
+    }
     let polygons;
     try{
-      polygons=polygonClipping.intersection(building.polygons,clip);
+      // Union still normalizes winding, removes duplicate vertices, and
+      // resolves intersections within the source, just as clipping does.
+      polygons=strictlyInside(building.polygons)?polygonClipping.union(building.polygons):polygonClipping.intersection(building.polygons,clip);
     }catch{
       // A malformed or nearly coincident ring can prevent the sweep from
       // closing. Isolate the source polygon and retry on a finer print grid.

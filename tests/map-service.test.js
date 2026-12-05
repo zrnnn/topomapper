@@ -1,6 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {requestMapData,MAP_REQUEST_TIMEOUT_MS,MAP_QUERY_TIMEOUT_SECONDS,MAP_TOTAL_TIMEOUT_MS} from '../src/lib/map-service.js';
+import {downloadLedger,readBounded,shareRequest} from '../src/lib/data-budget.js';
+
+test('Parallel transfers share a byte ledger without consuming the core reservation',async()=>{
+  const total=downloadLedger(20),core=total.lane(8),detail=total.lane(12);
+  const [a,b]=[detail.lane(12),detail.lane(12)];
+  await Promise.all([readBounded(new Response('123456'),{budget:a}),readBounded(new Response('abcdef'),{budget:b})]);
+  assert.equal(total.bytes,12);
+  assert.equal(a.maxBytes,a.bytes);
+  assert.equal(b.maxBytes,b.bytes);
+  assert.equal(core.maxBytes,8);
+  await readBounded(new Response('12345678'),{budget:core});
+  assert.equal(total.bytes,20);
+});
+
+test('A cancelled waiter leaves one shared transfer for the remaining caller',async()=>{
+  const inFlight=new Map(),controller=new AbortController();
+  let release,calls=0;
+  const download=()=>{calls++;return new Promise(resolve=>{release=resolve;});};
+  const first=shareRequest(inFlight,'tile',controller.signal,download);
+  const second=shareRequest(inFlight,'tile',undefined,download);
+  await Promise.resolve();
+  controller.abort();
+  await assert.rejects(first,{name:'AbortError'});
+  release('features');
+  assert.equal(await second,'features');
+  assert.equal(calls,1);
+  assert.equal(inFlight.size,0);
+});
 test('Third provider works and successful provider is reused for subsequent sections',async()=>{
   const endpoints=['https://one.test','https://two.test','https://three.test'],calls=[];
   const fetchImpl=async url=>{calls.push(url);return url===endpoints[2]?{ok:true,json:async()=>({elements:[]})}:{ok:false,status:503};};
@@ -20,6 +48,26 @@ test('Progress describes mirror selection and actual downloaded bytes',async()=>
   assert.ok(progress.some(message=>/Looking for an available mirror/.test(message)));
   assert.ok(progress.some(message=>/Trying mirror working.progress.test/.test(message)));
   assert.ok(progress.some(message=>/15\/15 bytes loaded/.test(message)));
+});
+
+test('A recovered regional mirror is used ahead of the last resort after the first request fails',async()=>{
+  const regional='https://ovp.dresel.systems/api/rerank-fixture',preferred='https://overpass.private.coffee/api/interpreter';
+  const lastResort='https://maps.mail.ru/osm/tools/overpass/api/interpreter';
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  const occupying=requestMapData('other layer',{endpoints:[regional],fetchImpl:async()=>{
+    started.resolve();await release.promise;return Response.json({elements:[]});
+  }});
+  const visits=[];
+  try{
+    await started.promise;
+    await requestMapData('district footprints',{endpoints:[regional,preferred,lastResort],preferLastSuccessful:false,
+      fetchImpl:async url=>{
+        visits.push(url);
+        if(url===preferred){release.resolve();await occupying;return new Response(null,{status:404});}
+        return Response.json({elements:[]});
+      }});
+    assert.deepEqual(visits,[preferred,regional]);
+  }finally{release.resolve();await occupying;}
 });
 test('Unavailable or incomplete primary responses retry another provider',async()=>{
   for(const bad of [{ok:false,status:503},{ok:true,json:async()=>({remark:'runtime timeout',elements:[]})}]){
@@ -46,6 +94,7 @@ test('Concurrent tiles never send more than one request to the same provider',as
 test('Custom endpoint credentials never appear in provider errors or mirror progress', async()=>{
   const endpoint='https://private.test/secret-path?key=opaque-value';
   for (const fetchImpl of [async()=>{throw new TypeError('Cannot fetch '+endpoint);},
+    async()=>{throw new Error('Connection interrupted while fetching '+endpoint);},
     async()=>({ok:true,json:async()=>({remark:'quota exceeded for '+endpoint})})]) {
     const messages=[];
     await assert.rejects(requestMapData('query',{endpoints:[endpoint],fetchImpl,progress:m=>messages.push(m)}),error=>{
@@ -79,6 +128,27 @@ test('A silent provider gives way early, while a responding mirror keeps its tra
     }});
   assert.deepEqual(calls,urls.slice(0,2));
   assert.deepEqual(result.elements,[]);
+});
+
+test('A core layer waiting for busy district mirrors uses the first one released',async()=>{
+  const mirrors=['https://first.queue.test','https://second.queue.test'];
+  const gates=mirrors.map(()=>Promise.withResolvers());
+  const jobs=mirrors.map((endpoint,i)=>requestMapData('district',{endpoints:[endpoint],fetchImpl:async()=>{
+    await gates[i].promise;return Response.json({elements:[]});
+  }}));
+  const visits=[],controller=new AbortController();
+  const roads=requestMapData('roads',{endpoints:mirrors,signal:controller.signal,fetchImpl:async url=>{
+    visits.push(url);return Response.json({elements:[]});
+  }});
+  try{
+    gates[1].resolve();
+    await jobs[1];
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(visits,[mirrors[1]]);
+  }finally{
+    controller.abort();gates[0].resolve();gates[1].resolve();
+    await Promise.allSettled([...jobs,roads]);
+  }
 });
 
 test('A cancelled queued request releases promptly and never starts a second fetch',async()=>{

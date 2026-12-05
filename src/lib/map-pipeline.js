@@ -1,11 +1,12 @@
 import {addNYCHeights,useNYCHeights,NYC_SOURCE} from './nyc-buildings.js';
 import {regionalEndpoint,localMirror} from './map-providers.js';
 import {batchProgress} from './operation-status.js';
-import {emptyMapData,buildOverpassQuery,parseMapStage} from './map-parser.js';
+import {buildOverpassQuery,parseMapStage} from './map-parser.js';
+import {emptyMapData,NO_MAP_LAYERS} from './map-transfer.js';
 import {MAP_PROVIDERS,requestMapData,isCompleteMapResponse,mapLoadAllowance} from './map-service.js';
 import {surveyDenseFootprints,footprintRef} from './dense-footprints.js';
-import {mapFailure} from './data-budget.js';
-import {cachedBytes,cacheBytes} from './data-cache.js';
+import {downloadLedger,checkDownloadBudget,MiB,mapFailure,shareRequest} from './data-budget.js';
+import {cachedBytes,cacheBytes,cacheFingerprint} from './data-cache.js';
 import {createMapTileSession,loadMapTiles} from './map-tiles.js';
 import {MIN_DETAIL_MM,MAX_MODEL_LINE_POINTS,focusArea,printPointBudget,detailPlan,splitArea} from './area-plan.js';
 import {selectionPolicy} from './selection-policy.js';
@@ -24,27 +25,64 @@ import {requestedStages,filterSelectedLayers,selectedLayers,incompleteMapLayers}
 
 const layerFields={water:'waterAreas',green:'greenAreas',labels:'labels',rivers:'waterLines',roads:'roadLines',buildings:'buildings'};
 
-export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(state.outputMode,selectedLayers(state))-15000,endpoints,progress=()=>{},request=requestMapData,cityLoader=loadCityTiles,roofLoader=addNYCHeights,landmarkLoader,exactBuildingLoader,buildingInventory=false,previous=null}={}){
+export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(state.outputMode,selectedLayers(state))-15000,endpoints,progress:onProgress=()=>{},request=requestMapData,cityLoader=loadCityTiles,roofLoader=addNYCHeights,landmarkLoader,exactBuildingLoader,buildingInventory=false,previous=null,initialCity=false}={}){
   let data=previous?.data??emptyMapData(),points=previous?.status.pointStats??null;
   const completed=[...(previous?.status.completed??[])];
   const initialCount=completed.length;
   const rawTilePlans={...previous?.status.rawTilePlans};
   const overlayCoverage={...previous?.status.overlayCoverage};
-  const errors=[],timings=[],budget={bytes:0,maxBytes:24*1024*1024};
-  const detailBudget={bytes:0,maxBytes:(state.outputMode==='3d'?24:6)*1024*1024};
-  const vectorFallbackBudget={bytes:0,maxBytes:8*1024*1024};
-  const exactBuildingBudget={bytes:0,maxBytes:3*1024*1024};
-  const landmarkQueryBudget={bytes:0,maxBytes:3*1024*1024};
-  const landmarkBudget={bytes:0,maxBytes:16*1024*1024};
+  const errors=[],timings=[],pendingQueries=new Map(),pendingTiles=new Map();
+  // Terrain has its own reserved lane in a separate worker. Core map layers
+  // and building enrichment can never spend each other's reservation.
+  const transfer=downloadLedger((initialCity?48:96)*MiB);
+  const core=transfer.lane(24*MiB);
+  const enrichment=transfer.lane((initialCity?24:72)*MiB);
+  const buildingTilesBudget=enrichment.lane((initialCity?12:24)*MiB);
+  const vectorFallbackBudget=enrichment.lane(8*MiB);
+  const settled=new Set();
+  const tileWork=new Map();
+  const activeBuildingSearches=new Map();
+  let finalizing=false,finishedSearches=0;
+  async function trackBuildingSearch(end,run){
+    const search=Symbol();
+    activeBuildingSearches.set(search,end);
+    try{return await run();}
+    finally{
+      activeBuildingSearches.delete(search);
+      finishedSearches++;
+      progress({phase:'map',title:'Checking building details',detail:activeBuildingSearches.size?
+        'A lookup finished · checking the remaining buildings and landmarks…':'Building and landmark lookups finished · preparing the available results…'});
+    }
+  }
+  function progress(update){
+    const done=pendingGroups.reduce((sum,stage)=>
+      sum+groupWeight(stage)*(settled.has(stage)?1:.8*(tileWork.get(stage)??0)),0);
+    const remainingCoverage=(completed,total,alreadyDone)=>
+      completed>alreadyDone ? (completed-alreadyDone)/Math.max(1,total-alreadyDone) : 0;
+    const districts=buildingSections?remainingCoverage(buildingSections.checked,buildingSections.total,previous?.status.buildingSections?.checked??0):0;
+    const firstSurvey=previous?.status.footprintSurvey;
+    const batches=footprintSurvey?remainingCoverage(footprintSurvey.checked,footprintSurvey.checked+footprintSurvey.pending.length,firstSurvey?.checked??0):0;
+    const cityBuildings=sourceCity&&selected.buildings&&state.outputMode==='3d';
+    const searchProgress=(finishedSearches+Math.max(districts,batches)*activeBuildingSearches.size)/
+      Math.max(1,finishedSearches+activeBuildingSearches.size);
+    const enrichmentProgress=.9*Math.min(1,searchProgress);
+    const overlayShare=cityBuildings?.55:.85;
+    // A continuation can skip the main layers entirely and still have many
+    // original-building sections left to check.
+    const fraction=finalizing?.94:totalGroups ?
+      overlayShare*done/totalGroups+(.94-overlayShare)*enrichmentProgress : .85*enrichmentProgress;
+    onProgress({...update,downloadedBytes:transfer.bytes,fraction,
+      detailDeadline:cityBuildings?Math.max(0,...activeBuildingSearches.values()):0});
+  }
   const accessDenied=new Set();
   const sourceHealth=new Map();
   // Within this retry, visit each outstanding building tile at most once.
   let buildingRetries=previous?.status.buildingCoverage?.missing?.slice()??[];
   let canReplayGaps=!buildingRetries.length && state.outputMode==='3d';
-  let landmarkNotice=previous?.status.landmarkNotice,landmarkWork,detailWork;
+  let landmarkNotice=previous?.status.landmarkNotice,landmarkWork,detailWork,exactWork;
   let landmarkCoverage=previous?.status.landmarkCoverage;
-  let directLimit=false;
-  const inventoryBudget={bytes:0,maxBytes:32*1024*1024};
+  let referenceCoverage=previous?.status.referenceCoverage;
+  let directProviderLimit=false;
   let inventory=previous?.status.buildingInventory,inventoryWork,skylineWork;
   let skylineChecked=previous?.status.skylineChecked??false,skylineNotice;
   const vectorBins=locationBins(state);
@@ -74,9 +112,6 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
   let buildingDetailNotice=previous?.status.buildingDetailNotice;
   let retryBuildingDetails=!!previous?.status.retryBuildingDetails,retryLandmarks=!!previous?.status.retryLandmarks;
   const policy=selectionPolicy(state.renderBbox,state.outputMode);
-  // A closed footprint costs at least four points. In 3D the shared geometry
-  // budget limits memory regardless of how many simple roofs fit in it.
-  const printBuildingLimit=state.outputMode==='3d'?Infinity:2500;
   const requested=selectedLayers(state);
   const printBuildings=state.outputMode==='3d' && requested.buildings;
   const totalPoints=printPointBudget(state.wMm,state.hMm,printBuildings?140000:policy.maxMapPoints);
@@ -103,6 +138,22 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
     state={...state,loadLayers:remaining};
   }
   const selected=selectedLayers(state);
+  const autoTiles=!state.rawMapDetail;
+  const needsBuildingInventory=buildingInventory&&autoTiles&&selected.buildings&&state.outputMode==='3d'&&sourceCity&&
+    policy.km2<=10000&&(!inventory||inventory.pending.length);
+  const canVerifyReferences=exactBuildingLoader&&autoTiles&&shouldLoadDetails&&selected.buildings&&state.outputMode==='3d'&&sourceCity&&policy.km2<=2500;
+  const originalAllowance=(initialCity?12:48)*MiB;
+  const referenceAllowance=canVerifyReferences?3*MiB:0;
+  const inventoryAllowance=needsBuildingInventory?(initialCity?3:12)*MiB:0;
+  // Keep the fallback location survey bounded and reserve capacity for
+  // original IDs discovered after the first vector tiles arrive.
+  const originalDetail=enrichment.lane(originalAllowance);
+  const priorityDetail=originalDetail.lane(originalAllowance-referenceAllowance-inventoryAllowance);
+  const inventoryBudget=originalDetail.lane(inventoryAllowance);
+  const exactBuildingBudget=originalDetail.lane(referenceAllowance);
+  const detailBudget=priorityDetail.lane((state.outputMode==='3d'?24:6)*MiB);
+  const landmarkQueryBudget=priorityDetail.lane(3*MiB);
+  const landmarkBudget=priorityDetail.lane(16*MiB);
   if(requested.buildings && previous){
     // Retry with the original vector footprints; then recompute all additions
     // against the new roads, shorelines and detailed buildings.
@@ -114,33 +165,45 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
   }
   // Footprint downloads and lengthy building queries must never use the
   // allowance needed by a selected street layer.
-  const roadBudget={bytes:0,maxBytes:selected.roads?6*1024*1024:0};
-  budget.maxBytes-=roadBudget.maxBytes;
+  const roadBudget=core.lane(selected.roads?6*MiB:0);
+  const budget=core.lane((selected.roads?18:24)*MiB);
   const labels={water:'water areas',green:'green areas',labels:'place names',areas:[selected.water?'water areas':'',selected.green?'green areas':'',selected.labels?'place names':''].filter(Boolean).join(', '),rivers:'rivers',roads:'roads',buildings:'buildings'};
   let stages=requestedStages(state);
   const individual=stages.flatMap(stage=>stage==='areas'?['water','green','labels'].filter(layer=>selected[layer]):[stage]);
+  const pendingGroups=individual.filter(stage=>!completed.includes(stage)&&
+    !(completed.includes('areas')&&['water','green','labels'].includes(stage)));
+  const groupWeight=stage=>stage==='buildings'?3:1;
+  const totalGroups=pendingGroups.reduce((sum,stage)=>sum+groupWeight(stage),0);
   let tileError=null;
   const sources=new Set(previous?.status.source && (initialCount||coverage||previous.status.loaded) ? previous.status.source.split(' + ') : []);
   const started=performance.now();
-  const status=()=>({loaded:!stages.length||completed.length>0||Object.values(data).some(records=>records.length>0)||!!coverage||!!city?.coverage?.done,buildingCoverage:coverage,buildingSections,footprintSurvey,buildingInventory:previous?.status.buildingInventory,skylineChecked,overlayCoverage:{...overlayCoverage},rawTilePlans:{...rawTilePlans},urbanBlocks,generalizedVectors,surveyedTiles,error:errors.join(' ')||null,completed:[...completed],requested:previous?requestedGroups:stages,tiles:buildingTiles+(city?.tiles||0)+(previous?.status.tiles||0),pointStats:points,source:[...sources].join(' + ')||(!stages.length?'No map layers requested':'OpenStreetMap / Overpass'),bytes:inventoryBudget.bytes+budget.bytes+roadBudget.bytes+detailBudget.bytes+exactBuildingBudget.bytes+vectorFallbackBudget.bytes+landmarkBudget.bytes+landmarkQueryBudget.bytes,landmarkCoverage,landmarkNotice,buildingDetailNotice,retryBuildingDetails,retryLandmarks,accessDenied:[...accessDenied],timings:[...timings]});
+  const status=()=>({loaded:!stages.length||completed.length>0||Object.values(data).some(records=>records.length>0)||!!coverage||!!city?.coverage?.done,buildingCoverage:coverage,buildingSections,footprintSurvey,buildingInventory:previous?.status.buildingInventory,skylineChecked,overlayCoverage:{...overlayCoverage},rawTilePlans:{...rawTilePlans},urbanBlocks,generalizedVectors,surveyedTiles,referenceCoverage,error:errors.join(' ')||null,completed:[...completed],requested:previous?requestedGroups:stages,tiles:buildingTiles+(city?.tiles||0)+(previous?.status.tiles||0),pointStats:points,source:[...sources].join(' + ')||(!stages.length?NO_MAP_LAYERS:'OpenStreetMap / Overpass'),bytes:transfer.bytes,landmarkCoverage,landmarkNotice,buildingDetailNotice,retryBuildingDetails,retryLandmarks,accessDenied:[...accessDenied],timings:[...timings]});
   const publish=(stage,detail)=>progress({phase:'map',title:'Loading '+labels[stage],detail});
-  function tileReporter(title){
+  function tileReporter(title,groups=[],previousDone=0){
     let last,lastSent=-Infinity;
     return {
-      onTileProgress(p){last=p;},
+      onTileProgress(p){
+        last=p;
+        // Jobs resumed from saved coverage should advance only as new sections
+        // finish. A retry of gaps already reports local batch counts.
+        const baseline=p.retrying?0:Math.min(previousDone,p.done);
+        const portion=(p.done-baseline)/Math.max(1,p.total-baseline);
+        for(const group of groups)tileWork.set(group,Math.max(tileWork.get(group)??0,portion));
+      },
       progress(detail){
         const now=performance.now();
         if(now-lastSent<120 && (!last || last.done!==last.total))return;
         lastSent=now;
-        progress({phase:'map',title,detail,...(last?batchProgress(last.done,last.total,last.elapsedMs):{})});
+        const timing=last&&batchProgress(last.batchDone,last.batchTotal,last.batchElapsedMs);
+        progress({phase:'map',title,detail,etaSeconds:timing?.etaSeconds});
       }
     };
   }
   const bbox=({sw,ne})=>[sw.lat,sw.lng,ne.lat,ne.lng].join(',');
   const bounds=state.renderBbox;
   const perimeter=detailPlan(bounds,state.wMm,state.hMm,state.cityOverview,state.outputMode).minPerimeter;
-  function queryFor(stage,{sw,ne}) {
-    return buildOverpassQuery(state,[sw.lat,sw.lng,ne.lat,ne.lng].join(','),perimeter,stage);
+  function queryFor(stage,{sw,ne},options) {
+    return buildOverpassQuery(state,[sw.lat,sw.lng,ne.lat,ne.lng].join(','),perimeter,stage,options);
   }
   const publicPool=(endpoints||MAP_PROVIDERS).every(endpoint=>MAP_PROVIDERS.includes(endpoint));
   const regional=regionalEndpoint(bounds);
@@ -164,22 +227,37 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
       if(isCompleteMapResponse(data)){report('Reusing saved map details');return data;}
       report('Saved map details are incomplete · downloading a fresh copy');
     }
-    if(allowance.bytes>=allowance.maxBytes)throw new Error('Map download budget reached');
-    let responseBytes;
-    const result=await request(query,{signal,endpoints:routes,budget:allowance,...options,
-      onBytes:bytes=>{responseBytes=bytes;},onAccessDenied:host=>accessDenied.add(host),progress:report});
-    if(responseBytes || !options.decodeBytes)void cacheBytes(key,responseBytes ?? new TextEncoder().encode(JSON.stringify(result)));
-    return result;
+    const fetchQuery=async()=>{
+      checkDownloadBudget(allowance);
+      let responseBytes;
+      const result=await request(query,{signal,endpoints:routes,budget:allowance,...options,
+        onBytes:bytes=>{responseBytes=bytes;},onAccessDenied:host=>accessDenied.add(host),progress:report});
+      if(responseBytes || !options.decodeBytes)void cacheBytes(key,responseBytes ?? new TextEncoder().encode(JSON.stringify(result)));
+      return result;
+    };
+    if(fresh||options.decodeBytes||options.onSuccess)return fetchQuery();
+    const pendingKey=JSON.stringify([key,options.maxBytes??null]);
+    const shared=pendingQueries.has(pendingKey);
+    try{return await shareRequest(pendingQueries,pendingKey,signal,fetchQuery);}
+    catch(error){
+      if(!shared || signal?.aborted || !['AbortError','TimeoutError'].includes(error.name))throw error;
+      return fetchQuery();
+    }
   }
   async function fetchStage(stage,signal){
-    const allowance=stage==='roads'?roadBudget:budget;
+    const allowance=stage==='roads'?roadBudget:stage==='buildings'?detailBudget:budget;
     const priority=stage==='buildings' && state.outputMode==='3d';
-    const load=extent=>loadQuery(queryFor(stage,extent),signal,detail=>publish(stage,detail),{
-      budget:allowance,retryTransient:priority,retryDeadline:priority?directEnd:undefined
+    // A tile outage does not make an otherwise inexpensive water or
+    // major-road layer need dozens of geographic requests.
+    const overview=autoTiles&&policy.km2>100&&stage!=='labels'&&stage!=='buildings'&&
+      !(stage==='roads'&&selected.minorRoads);
+    const options=overview?{maxBytes:2*MiB,firstResponseMs:6000,timeoutMs:21000}:{};
+    const load=extent=>loadQuery(queryFor(stage,extent,overview?{timeoutSeconds:15}:undefined),signal,detail=>publish(stage,detail),{
+      budget:allowance,retryTransient:priority,retryDeadline:priority?directEnd:undefined,...options
     });
     const tileAreaKm2=stage==='buildings'?9:stage==='roads'&&selected.minorRoads?16:36;
     const tiled=async (minSide,oversized=false)=>{
-      const session=createMapTileSession(bounds,{tileAreaKm2,minSide});
+      const session=createMapTileSession(bounds,{tileAreaKm2:overview?Infinity:tileAreaKm2,minSide});
       const saved=rawTilePlans[stage];
       if(saved){
         // Replay successful leaf queries from the bytes cache before visiting
@@ -189,8 +267,15 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
       }
       if(session.total>64)throw new Error('Detailed map requests would exceed 64 sections. Switch to automatic tiled detail for this frame.');
       try{
+        const started=performance.now(),replayed=saved?.ready.length??0;
+        const groups=stage==='areas'?['water','green','labels']:[stage];
         const concurrency=!saved && stages.length===1 && (endpoints??MAP_PROVIDERS).length>1?2:1;
-        const elements=await loadMapTiles(session,{signal,request:load,concurrency,maxTiles:64,progress:p=>publish(stage,`${p.done}/${p.total} map sections loaded · ${p.detail}`)});
+        const elements=await loadMapTiles(session,{signal,request:load,concurrency,maxTiles:64,progress:p=>{
+          const done=Math.max(0,p.done-replayed),total=p.total-replayed;
+          for(const group of groups)tileWork.set(group,Math.max(tileWork.get(group)??0,done/Math.max(1,total)));
+          const {etaSeconds}=batchProgress(done,total,performance.now()-started);
+          progress({phase:'map',title:'Loading '+labels[stage],detail:`${p.done}/${p.total} map sections loaded · ${p.detail}`,etaSeconds});
+        }});
         delete rawTilePlans[stage];
         return {elements};
       }catch(error){
@@ -205,7 +290,7 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
       }
     };
     if(rawTilePlans[stage])return tiled(1);
-    if(stage!=='labels' && (state.rawMapDetail?policy.km2>tileAreaKm2:policy.km2>100))return tiled(1);
+    if(!overview&&stage!=='labels'&&(state.rawMapDetail?policy.km2>tileAreaKm2:policy.km2>100))return tiled(1);
     try{return {elements:(await load(bounds)).elements};}
     catch(error){
       if(error.splitRecommended===false||!(mapFailure(error)==='size' || (publicPool&&mapFailure(error)==='timeout'))||signal.aborted||allowance.bytes>=allowance.maxBytes)throw error;
@@ -216,10 +301,18 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
   // The caller already reserves time for the preview. Priority requests share
   // its remaining map deadline, including time spent in queues and cooldowns.
   const workEnd=deadline-4000;
-  const directEnd=workEnd-(sourceCity?15000:6000);
+  // A slow first response plus the provider's 30-second cooldown can take
+  // more than 40 seconds. Leave time for one recovery pass on the first load.
+  const detailEnd=initialCity?Math.max(Date.now(),Math.min(workEnd,Date.now()+55000)):workEnd;
+  const directEnd=detailEnd-(initialCity?0:sourceCity?15000:6000);
   const until=end=>end>Date.now()?AbortSignal.timeout(Math.max(1,end-Date.now())):AbortSignal.abort(new DOMException('Map time allowance reached','TimeoutError'));
+  async function loadBuildingLocations(allowance,end){
+    inventory=await surveyBuildingLocations(state,{previous:inventory,signal:until(end),
+      load:(query,signal,report,decodeBytes)=>loadQuery(query,signal,report,{decodeBytes,budget:allowance,
+        maxBytes:5*MiB,firstResponseMs:26000,timeoutMs:40000,preferLastSuccessful:!regional,retryTransient:true,retryDeadline:end}),
+      report:message=>publish('buildings',message)});
+  }
   let vectorFallback=false;
-  const autoTiles=!state.rawMapDetail;
   const urbanFallback=selected.buildings && sourceCity && state.outputMode==='3d'&&!upgradeOnly;
   const localBuildings=policy.km2<=2 && !sourceCity;
   async function loadSkyline(){
@@ -235,7 +328,8 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
         retainDirect(prepareBuildingLod(raw,{minArea:state.mapFeatures.buildings.minArea,minDimension:MIN_DETAIL_MM,
           prominent:true}).buildings.map(b=>({...b,detailSource:'osm'})));
       }catch(error){
-        skylineNotice=`The dedicated tall-building search could not finish. ${signal.aborted?'Its time allowance expired':error.message}. Available footprints were kept.`;
+        const detail=signal.aborted||error.name==='TimeoutError'?'Its time allowance expired':error.message;
+        skylineNotice=`The dedicated tall-building search could not finish. ${detail}. Available footprints were kept.`;
       }
     }else skylineNotice='The time allowance expired before the dedicated tall-building search.';
   }
@@ -245,27 +339,31 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
     const signal=until(directEnd);
     const started=performance.now();
     const pending=new Map();
-    let lastSnapshot=started,savedSections=buildingSections;
+    let lastSnapshot=started,savedSections=buildingSections,published=false;
     const flush=()=>{
       // A worker snapshot must never mark a section complete before the
       // matching footprints are present, even when another layer publishes.
+      const changed=savedSections!==buildingSections;
       buildingSections=savedSections;
       if(pending.size)retainDirect([...pending.values()]);
+      else if(changed)progress({snapshot:{data,status:status()},phase:'map',title:'Building sections checked',
+        detail:`Checked ${savedSections.checked} of ${savedSections.total} city sections`});
       pending.clear();
       lastSnapshot=performance.now();
+      published=true;
     };
     retryBuildingDetails=true;
-    savedSections=await sampleCityBuildings({state,perimeter,previous:buildingSections,signal,
+    savedSections=await sampleCityBuildings({state,perimeter,previous:buildingSections,signal,firstBatchSize:initialCity?4:8,
       load:(query,signal,report)=>loadQuery(query,signal,report,{budget:detailBudget,maxBytes:3*1024*1024,firstResponseMs:15000,timeoutMs:28000,preferLastSuccessful:!regional,retryTransient:true,retryDeadline:directEnd}),
       report:message=>publish('buildings',message),
       accept(elements,sections){
         const parsed=parseMapStage(elements,state,'buildings').buildings;
-        const prepared=prepareBuildingLod(parsed,{minArea:0,minDimension:0,tolerance:.04,maxBuildings:printBuildingLimit,prominent:true});
+        const prepared=prepareBuildingLod(parsed,{minArea:0,minDimension:0,tolerance:.04,maxBuildings:Infinity,prominent:true});
         for(const b of prepared.buildings)pending.set(b.id,{...b,detailSource:'osm'});
         savedSections=sections;
-        if(pending.size>=200 || performance.now()-lastSnapshot>=12000)flush();
+        if(!published || !pending.size || pending.size>=200 || performance.now()-lastSnapshot>=12000)flush();
       }});
-    directLimit=savedSections.limited && (mapFailure(savedSections.reason)==='quota'||/HTTP (401|403|406)/.test(savedSections.reason));
+    directProviderLimit=savedSections.limited && (mapFailure(savedSections.reason)==='quota'||/HTTP (401|403|406)/.test(savedSections.reason));
     retryBuildingDetails=savedSections.checked<savedSections.total;
     buildingDetailNotice=retryBuildingDetails?savedSections.reason+'. Available footprints were kept. Retry OpenStreetMap details to check the remaining sections.':null;
     flush();
@@ -286,6 +384,7 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
     const window=is3d?signal:AbortSignal.any([signal,AbortSignal.timeout(15000)]);
     retryBuildingDetails=true;
     const failures=[];
+    let stopSearch=false;
     async function ask(query,maxBytes,timeoutMs,queriesLeft,canSplit=false){
       const end=is3d?Date.now()+Math.max(0,Math.floor((directEnd-Date.now())/queriesLeft)):Date.now()+timeoutMs;
       const requestSignal=AbortSignal.any([window,until(end)]);
@@ -303,9 +402,10 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
         if(canSplit && !requestSignal.aborted && detailBudget.bytes<detailBudget.maxBytes &&
           error.splitRecommended!==false && (kind==='size'||error.splitRecommended===true))return null;
         failures.push(requestSignal.aborted?'Direct OpenStreetMap request timed out':error.message);
-        if(is3d && (window.aborted || kind==='quota' || (kind==='size' && error.splitRecommended===false) || detailBudget.bytes>=detailBudget.maxBytes ||
-          /budget reached|HTTP (401|403|406)/i.test(error.message))){
-          directLimit=true;
+        directProviderLimit ||= is3d&&(kind==='quota'||/HTTP (401|403|406)/.test(error.message));
+        stopSearch=is3d&&(window.aborted||directProviderLimit||detailBudget.bytes>=detailBudget.maxBytes||
+          (kind==='size'&&error.splitRecommended===false));
+        if(stopSearch){
           report('OpenStreetMap building limit reached · using available vector footprints');
         }
         return [];
@@ -319,7 +419,7 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
     const sample=async()=>{
       const elements=[];
       for(const [index,extent] of sectionsToQuery.entries()){
-        if(directLimit)break;
+        if(stopSearch)break;
         if(window.aborted||detailBudget.bytes>=detailBudget.maxBytes){
           failures.push('The remaining building sections reached the time or download limit');
           break;
@@ -339,11 +439,12 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
     const signature=JSON.stringify([bounds,state.shape,state.wMm,state.hMm,perimeter,state.mapFeatures.buildings.minArea]);
     const saved=is3d && footprintSurvey?.signature===signature?footprintSurvey:null;
     const sections=saved?[]:await sample();
-    const priorityElements=saved||directLimit||window.aborted?[]:await ask(query,1536*1024,localBuildings?35000:24000,1,is3d&&localBuildings);
+    const priorityElements=saved||stopSearch||window.aborted||detailBudget.bytes>=detailBudget.maxBytes
+      ?[]:await ask(query,1536*1024,localBuildings?35000:24000,1,is3d&&localBuildings);
     const seed=[...new Map([...(priorityElements??[]),...sections].map(el=>[footprintRef(el),el])).values()];
     const dense=!!saved || is3d && (saturatedDistrict||!priorityElements||priorityElements.length>count||
-      (localBuildings && !directLimit && !window.aborted && failures.length>0));
-    const maxBuildings=is3d?printBuildingLimit:count+sectionsToQuery.length*sectionLimit;
+      (localBuildings && !stopSearch && !window.aborted && failures.length>0));
+    const maxBuildings=Infinity;
     const pointLimit=is3d?maxPoints:24000;
     let footprints=saved?data.buildings.filter(b=>b.detailSource==='osm'):[];
     let eligible=saved?.eligible??0;
@@ -353,10 +454,10 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
       eligible+=parsed.length;
       const keepSmall=is3d||localBuildings;
       const prepared=prepareBuildingLod(parsed,{minArea:keepSmall?0:state.mapFeatures.buildings.minArea,
-        minDimension:keepSmall?0:MIN_DETAIL_MM,tolerance:.04,maxBuildings,spread:dense?state:null});
+        minDimension:keepSmall?0:MIN_DETAIL_MM,tolerance:.04,maxBuildings,spread:state});
       const additions=prepared.buildings.map(b=>({...b,detailSource:'osm'}));
       const candidates=footprints.concat(additions);
-      footprints=limitCityFootprints(candidates,pointLimit,maxBuildings,dense?state:null);
+      footprints=limitCityFootprints(candidates,pointLimit,maxBuildings,state);
       if(dense)rememberOverflow(candidates,footprints);
     }
     accept(seed);
@@ -399,39 +500,30 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
   }
   if(selected.buildings && state.outputMode==='3d' && landmarkLoader && shouldLoadLandmarks && Date.now()<deadline){
     retryLandmarks=true;
-    const landmarkSignal=until(workEnd);
+    const landmarkSignal=until(detailEnd);
     const lookup=(query,signal,report,options)=>loadQuery(query,signal,report,{...options,budget:landmarkQueryBudget});
-    landmarkWork=landmarkLoader(state,{lookup,signal:landmarkSignal,deadline:workEnd,budget:landmarkBudget,previous:landmarkCoverage,
+    landmarkWork=trackBuildingSearch(detailEnd,()=>landmarkLoader(state,{lookup,signal:landmarkSignal,deadline:detailEnd,budget:landmarkBudget,previous:landmarkCoverage,
+      onModels:models=>retainLandmarks({models},true),
       progress:detail=>progress({phase:'map',title:'Loading landmark models',detail})})
-      .then(retainLandmarks).catch(error=>retainLandmarks({models:[],warnings:[`Landmark lookup unavailable: ${error.message}`],retryable:true}));
+      .then(retainLandmarks).catch(error=>retainLandmarks({models:[],warnings:[`Landmark lookup unavailable: ${error.message}`],retryable:true})));
   }
   if(buildingInventory && autoTiles && selected.buildings && state.outputMode==='3d' && sourceCity && policy.km2>25 && policy.km2<=10000 && !skylineChecked)
-    skylineWork=Promise.resolve().then(loadSkyline);
+    skylineWork=trackBuildingSearch(detailEnd,()=>Promise.resolve().then(loadSkyline));
   // Start landmark discovery first. A slow mesh download from 3DMR must
   // not hold up independent OSM district queries or static footprint tiles.
   if(selected.buildings && state.outputMode==='3d' && autoTiles && shouldLoadDetails && Date.now()<deadline){
-    detailWork=Promise.resolve().then(async()=>{
+    detailWork=trackBuildingSearch(directEnd,()=>Promise.resolve().then(async()=>{
       if(policy.km2>250 && policy.km2<=2500)return cityDistrictBuildings();
       const result=await preferredBuildings(until(directEnd));
       if(!result?.published)retainDirect(result?.footprints??[]);
       return result;
-    }).catch(error=>{
+    })).catch(error=>{
       retryBuildingDetails=true;
       buildingDetailNotice=`Direct building details were unavailable. ${error.message}. Vector footprints remain available.`;
       return {footprints:[],complete:false};
     });
   }
-  if(buildingInventory && autoTiles && selected.buildings && state.outputMode==='3d' && sourceCity && policy.km2<=10000 &&
-      (!inventory||inventory.pending.length)){
-    inventoryWork=Promise.resolve().then(async()=>{
-      const time=workEnd-Date.now();
-      const signal=time>0?AbortSignal.timeout(time):AbortSignal.abort();
-      inventory=await surveyBuildingLocations(state,{previous:inventory,signal,
-        load:(query,signal,report,decodeBytes)=>loadQuery(query,signal,report,{decodeBytes,budget:inventoryBudget,
-          maxBytes:5*1024*1024,firstResponseMs:26000,timeoutMs:40000,preferLastSuccessful:!regional,retryTransient:true,retryDeadline:workEnd}),
-        report:message=>publish('buildings',message)});
-    });
-  }
+  if(needsBuildingInventory)inventoryWork=trackBuildingSearch(detailEnd,()=>Promise.resolve().then(()=>loadBuildingLocations(inventoryBudget,detailEnd)));
   const needNative=!sourceCity || selected.buildings || (selected.minorRoads && selected.roads);
   const native=autoTiles && stages.length>0 && needNative && !sourceCity &&
     vectorTilePlan(bounds,{maxZoom:14,native:true,width:state.wMm,height:state.hMm,shape:state.shape}).z===14;
@@ -451,7 +543,8 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
       const continuation=saved && layers.every(key=>overlayCoverage[key]===saved ||
         JSON.stringify(overlayCoverage[key])===JSON.stringify(saved))?saved:null;
       return cityLoader(neighborhood?state:overviewState,{
-        signal,budget,neighborhood,urbanFallback,continuation,sourceHealth,...tileReporter(neighborhood?'Map detail tiles':'City overview tiles')
+        signal,budget,neighborhood,urbanFallback,continuation,sourceHealth,pending:pendingTiles,
+        ...tileReporter(neighborhood?'Map detail tiles':'City overview tiles',layers,continuation?.done)
       });
     };
     try {
@@ -494,10 +587,10 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
   if(!city && !neighborhood)stages=individual;
 
   async function enrichBuildings(result,signal){
-    if(!autoTiles || !result.incoming.buildings?.length || !useNYCHeights(state) || budget.maxBytes-budget.bytes<1500000 || Date.now()>=deadline)return result;
+    if(!autoTiles || !result.incoming.buildings?.length || !useNYCHeights(state) || buildingTilesBudget.maxBytes-buildingTilesBudget.bytes<1500000 || Date.now()>=deadline)return result;
     try{
       publish('buildings','Checking city roof heights for matching footprints');
-      const roofs=await roofLoader(state,result.incoming.buildings,{budget,
+      const roofs=await roofLoader(state,result.incoming.buildings,{budget:buildingTilesBudget,
         signal:AbortSignal.any([signal,AbortSignal.timeout(5000)]),progress:detail=>publish('buildings',detail)});
       result.incoming.buildings=roofs.buildings;
       if(roofs.count)result.source+=' + '+NYC_SOURCE;
@@ -544,10 +637,11 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
             : !city.coverage?.start);
           let tiles;
           try{
-            const allowance=vectorFallback?vectorFallbackBudget:budget;
+            const allowance=vectorFallback?vectorFallbackBudget:buildingTilesBudget;
             if(!shared && allowance.bytes>=allowance.maxBytes)throw new Error('Map download budget reached');
-            tiles=shared?city:await cityLoader(state,{signal,budget:allowance,cityBuildings:true,continuation:coverage,sourceHealth,
-              retryIndices:coverage?.next>=coverage?.total?buildingRetries:undefined,...tileReporter('Building footprint tiles')});
+            tiles=shared?city:await cityLoader(state,{signal,budget:allowance,cityBuildings:true,continuation:coverage,sourceHealth,pending:pendingTiles,
+              retryIndices:coverage?.next>=coverage?.total?buildingRetries:undefined,
+              ...tileReporter('Building footprint tiles',['buildings'],previous?.status.buildingCoverage?.done)});
           }catch(error){
             const footprints=(await detailWork)?.footprints??[];
             if(coverage||!footprints.length)throw error;
@@ -665,8 +759,8 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
         const bounded=applyMapPointBudget(candidate,{
           maxPoints:Math.max(0,Math.min(maxPoints-basePoints-buildingReserve,lineLimit)),
           minBuildingArea:stage==='buildings'&&state.outputMode==='3d'?0:state.mapFeatures.buildings.minArea,
-          maxBuildings:printBuildingLimit,minSize:stage==='buildings'&&state.outputMode==='3d'?0:MIN_DETAIL_MM,fitBuildings:stage==='buildings',
-          spread:stage==='buildings'&&state.outputMode==='3d'?state:null,
+          maxBuildings:Infinity,minSize:stage==='buildings'&&state.outputMode==='3d'?0:MIN_DETAIL_MM,fitBuildings:stage==='buildings',
+          spread:stage==='buildings'&&state,
           fitOverlays:buildingReserve>0 || printableLines || (sourceCity && !!(vector&&city.coverage))
         });
         const combined={...data};
@@ -695,6 +789,7 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
           coverage=nextCoverage?.done<nextCoverage?.total?nextCoverage:null;
           urbanBlocks=0;
           if(issues?.length && coverage)tileError=issues.join(' · ');
+          startReferenceLookup();
         }
         if(stage==='buildings' && coverage){
           if(canReplayGaps && coverage.next>=coverage.total && coverage.missing?.length && Date.now()+2000<workEnd){
@@ -703,7 +798,7 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
             publish(stage,`Retrying ${buildingRetries.length} missing building tiles · keeping completed districts`);
           }
           const more=coverage.next==null?coverage.done>lastDone:coverage.next<coverage.total||buildingRetries.length>0;
-          const allowance=vectorFallback?vectorFallbackBudget:budget;
+          const allowance=vectorFallback?vectorFallbackBudget:buildingTilesBudget;
           if(more && !buildingSignal.aborted && allowance.bytes<allowance.maxBytes && Date.now()<deadline){
             work=loadStage(stage,buildingSignal);
           }
@@ -714,24 +809,42 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
           if(city.issues?.length)tileError=city.issues.join(' · ');
         }else if(!partial)completed.push(stage);
         timings.push({stage,ms:Math.round(performance.now()-stageStart)});
-        progress({snapshot:{data,status:status()},phase:'map',title:labels[stage]+' ready',detail:`${points.points.toLocaleString()} retained points · ${(budget.bytes/1048576).toFixed(1)} MB downloaded`});
+        progress({snapshot:{data,status:status()},phase:'map',title:labels[stage]+' ready',detail:`${points.points.toLocaleString()} retained points`});
       }catch(error){
         errors.push(`${labels[stage]}: ${error.message}.`);
         timings.push({stage,ms:Math.round(performance.now()-stageStart),failed:true});
       }
     }
+    for(const layer of stage==='areas'?['water','green','labels']:[stage])settled.add(layer);
+    progress({phase:'map',title:'Loading map layers',detail:errors.length?`Finished checking ${labels[stage]} · available features kept`:`Finished checking ${labels[stage]}`});
   }
-  const detailResult=await detailWork;
-  const exactWork=exactBuildingLoader&&autoTiles&&shouldLoadDetails&&selected.buildings&&
-    sourceCity&&state.outputMode==='3d'&&policy.km2<=2500&&Date.now()<workEnd&&
-    data.buildings.some(b=>!b.landmarkModel&&b.detailSource!=='osm'&&b.detailSource!=='urban')
-    ? exactBuildingLoader(state,data.buildings,{
-      signal:until(workEnd),budget:exactBuildingBudget,verify:!directLimit,
-      lookup:(query,signal,report,options)=>loadQuery(query,signal,report,{...options,budget:exactBuildingBudget,retryTransient:true,retryDeadline:workEnd}),
+  function startReferenceLookup(){
+    if(exactWork||!canVerifyReferences||Date.now()>=workEnd||
+      !data.buildings.some(b=>!b.landmarkModel&&b.detailSource!=='osm'&&b.detailSource!=='urban'))return;
+    // The first city tile batch spans multiple districts. Verify references
+    // while the remaining tiles and the broader district survey load.
+    const candidates=data.buildings;
+    exactWork=trackBuildingSearch(workEnd,()=>cacheFingerprint(JSON.stringify(endpoints??MAP_PROVIDERS)).catch(()=>null).then(providerScope=>exactBuildingLoader(state,candidates,{
+      signal:until(workEnd),budget:exactBuildingBudget,verify:!directProviderLimit,
+      previous:providerScope?referenceCoverage:undefined,providerScope,sourceHealth,pending:pendingTiles,
+      lookup:(query,signal,report,options)=>{
+        if(directProviderLimit)throw new Error('OpenStreetMap reached a provider limit. Retry to check the remaining references.');
+        return loadQuery(query,signal,report,{...options,budget:exactBuildingBudget,retryTransient:true,retryDeadline:workEnd});
+      },
       progress:detail=>publish('buildings',detail)
-    }).catch(error=>({footprints:[],warning:error.message})):null;
+    })).then(exact=>{
+      const completedReferences=(exact.coverage?.checked.length??0)>(referenceCoverage?.checked.length??0);
+      if(exact.coverage)referenceCoverage=exact.coverage;
+      if(exact.footprints?.length)retainDirect(exact.footprints);
+      else if(completedReferences)progress({snapshot:{data,status:status()},phase:'map',title:'Mapped building references checked',
+        detail:`${referenceCoverage.checked.length.toLocaleString()} original building references checked`});
+      return exact;
+    }).catch(error=>({footprints:[],warning:error.message})));
+  }
+  // A continuation may already have the vector geometry and skip tile work.
+  startReferenceLookup();
   if(detailWork||exactWork){
-    const detail=detailResult,exact=await exactWork;
+    const [detail,exact]=await Promise.all([detailWork,exactWork]);
     if(exact?.surveyedTiles?.length){
       const all=new Map([...surveyedTiles,...exact.surveyedTiles].map(t=>[`${t.z}/${t.x}/${t.y}`,t]));
       surveyedTiles=[...all.values()];
@@ -752,13 +865,13 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
         const estimates=data.buildings.filter(b=>b.detailSource==='urban');
         const available=maxPoints-countMapPoints({...data,buildings:[]});
         const merged=mergeBuildingFootprints(extra,estimates,state.wMm,state.hMm);
-        data={...data,buildings:limitCityFootprints(mapped.concat(merged),available,printBuildingLimit,state)};
+        data={...data,buildings:limitCityFootprints(mapped.concat(merged),available,Infinity,state)};
         if(exact.source)sources.add(exact.source.split(' · ')[0]);
         urbanBlocks=data.buildings.filter(b=>b.detailSource==='urban').length;
         points={...points,points:countMapPoints(data)};
       }
     }
-    retainDirect([...(state.outputMode==='3d'?[]:detail?.footprints??[]),...(exact?.footprints??[])]);
+    if(state.outputMode==='2d')retainDirect(detail?.footprints??[]);
   }
   function retainDirect(direct){
     if(!direct.length)return;
@@ -771,7 +884,7 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
     const remaining=data.buildings.filter(b=>!b.landmarkModel&&b.detailSource!=='osm');
     const replacements=mergeBuildingFootprints(primary,remaining,state.wMm,state.hMm);
     const available=maxPoints-countMapPoints({...data,buildings:[]});
-    data={...data,buildings:limitCityFootprints(replacements,available,printBuildingLimit,state.outputMode==='3d'?state:null)};
+    data={...data,buildings:limitCityFootprints(replacements,available,Infinity,state)};
     rememberOverflow(replacements,data.buildings);
     if(data.buildings.some(b=>b.detailSource==='osm'))sources.add('OpenStreetMap / Overpass');
     urbanBlocks=data.buildings.filter(b=>b.detailSource==='urban').length;
@@ -779,9 +892,12 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
     progress({snapshot:{data,status:status()},phase:'map',title:'Detailed OpenStreetMap buildings ready',
       detail:`${data.buildings.filter(b=>b.detailSource==='osm').length.toLocaleString()} direct building footprints kept`});
   }
-  function retainLandmarks({models,warnings,retryable,coverage:searchCoverage}){
-    landmarkCoverage=searchCoverage??landmarkCoverage;
-    retryLandmarks=!!retryable;
+  function retainLandmarks({models,warnings,retryable,coverage:searchCoverage},provisional=false){
+    if(!provisional){
+      landmarkCoverage=searchCoverage??landmarkCoverage;
+      retryLandmarks=!!retryable;
+      landmarkNotice=warnings.length?`${warnings.slice(0,3).join(' · ')}. Available footprints were kept.`:null;
+    }
     if(models.length){
       const matches=new Map(data.buildings.map(b=>[b.id,b]));
       const linked=models.map(model=>{
@@ -795,22 +911,30 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
       const remaining=data.buildings.filter(b=>!ids.has(b.id)&&!(b.landmarkModel&&linked.some(l=>sameLandmarkSite(l.landmarkModel,b.landmarkModel))));
       const candidates=mergeBuildingFootprints(linked,remaining,state.wMm,state.hMm);
       const available=maxPoints-countMapPoints({...data,buildings:[]});
-      const prepared=prepareBuildingLod(candidates,{minArea:0,tolerance:0,maxBuildings:printBuildingLimit});
-      data={...data,buildings:limitCityFootprints(prepared.buildings,available,printBuildingLimit)};
+      const prepared=prepareBuildingLod(candidates,{minArea:0,tolerance:0,maxBuildings:Infinity});
+      data={...data,buildings:limitCityFootprints(prepared.buildings,available,Infinity)};
       for(const model of models)if(data.buildings.some(b=>b.landmarkModel&&b.id===model.id))sources.add(model.source??'3D Model Repository');
       if(points)points={...points,points:countMapPoints(data)};
     }
-    landmarkNotice=warnings.length?`${warnings.slice(0,3).join(' · ')}. Available footprints were kept.`:null;
     if(models.length)progress({snapshot:{data,status:status()},phase:'map',title:'Linked landmark models ready',
       detail:`${models.length} linked models loaded · checking ordinary building footprints`});
   }
   await Promise.all([inventoryWork,landmarkWork,skylineWork]);
+  // The reservations protect concurrent requests. Once those requests end,
+  // a budget-limited survey can resume within the unused allowance.
+  const surveyEnd=Math.min(workEnd,Date.now()+(initialCity?14000:30000));
+  if(needsBuildingInventory&&inventory?.pending.length&&inventoryBudget.bytes>=inventoryBudget.maxBytes&&
+    originalDetail.maxBytes-originalDetail.bytes>=MiB&&Date.now()+1000<surveyEnd){
+    await loadBuildingLocations(originalDetail,surveyEnd);
+  }
   // Use footprint tiles for ordinary buildings. Land-use estimates belong
   // in missing tiles or street-served land where overview tiles omit detail.
   const useEstimates=urbanFallback && (coverage || generalizedVectors || regionalUrban || !completed.includes('buildings'));
   const mapped=city?.urbanAreas?.length?city:regionalUrban??(useEstimates&&Date.now()<deadline&&budget.bytes<budget.maxBytes?
-    await cityLoader(overviewState,{signal:AbortSignal.any([stageSignal(),AbortSignal.timeout(9000)]),budget,urbanFallback,
+    await cityLoader(overviewState,{signal:AbortSignal.any([stageSignal(),AbortSignal.timeout(9000)]),budget,urbanFallback,pending:pendingTiles,
       ...tileReporter('Mapped urban areas')}).catch(()=>null):city);
+  finalizing=true;
+  progress({phase:'map',title:'Finalizing map layers',detail:'Combining and checking the available map data…'});
   if(state.outputMode==='3d' && requested.buildings){
     const linesTogether=(a=[],b=[])=>a===b?a:[...new Map([...a,...b].map(line=>[JSON.stringify(line),line])).values()];
     const exclusions={
@@ -824,7 +948,7 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
       const buildings=data.buildings.filter(b=>b.detailSource!=='urban');
       const available=maxPoints-countMapPoints({...data,buildings});
       const blocks=buildUrbanBlocks(state,mapped.urbanAreas,buildings,exclusions,{
-        maxPoints:Math.min(4800,available),maxCount:Math.max(0,Math.min(960,printBuildingLimit-buildings.length)),
+        maxPoints:Math.min(4800,available),maxCount:960,
         gaps:generalizedVectors?undefined:coverage?.gaps,surveyedTiles,generalized:generalizedVectors});
       data={...data,buildings:buildings.concat(blocks)};
       urbanBlocks=blocks.length;

@@ -1,12 +1,15 @@
-import {readBounded,mapFailure,downloadDetail,DataLimitError} from './data-budget.js';
+import {readBounded,mapFailure,downloadDetail,checkDownloadBudget} from './data-budget.js';
 import {isRegionalMirror} from './map-providers.js';
 import {retryAfterMs,waitForRetry} from './request-retry.js';
 export const MAP_REQUEST_TIMEOUT_MS=45000;
 export const MAP_TOTAL_TIMEOUT_MS=285000;
-export const mapLoadAllowance=(mode,layers)=>mode==='3d'&&layers.buildings?480000:MAP_TOTAL_TIMEOUT_MS;
+export const INITIAL_CITY_LOAD_MS=120000;
+export const PREVIEW_RESERVE_MS=20000;
+export const mapLoadAllowance=(mode,layers,{dense=false,continuation=false}={})=>
+  dense&&!continuation?INITIAL_CITY_LOAD_MS:mode==='3d'&&layers.buildings?480000:MAP_TOTAL_TIMEOUT_MS;
 export const MAP_QUERY_TIMEOUT_SECONDS=30;
 export const MAP_PROVIDERS=['https://overpass.private.coffee/api/interpreter','https://overpass-api.de/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
-const cooldown=new Map(),providerQueue=new Map();
+const cooldown=new Map(),providerQueue=new Set(),waitingForProvider=new Set();
 const speeds=new Map();
 const FIRST_RESPONSE_MS=12000;
 // Rank actual completed requests, not extra probes that consume public quotas.
@@ -28,28 +31,26 @@ function pausedReason(endpoint) {
 function pauseProvider(endpoint,reason,delay=30000) {
   cooldown.set(endpoint,{until:Date.now()+delay,reason});
 }
-async function withProviderSlot(endpoint,signal,task){
-  // Check again on wakeup: several stage retries may be waiting for the same host.
-  while (providerQueue.has(endpoint)) {
-    signal?.throwIfAborted();
-    const busy=providerQueue.get(endpoint);
-    await new Promise((resolve,reject)=>{
-      const abort=()=>reject(signal.reason);
-      signal?.addEventListener('abort',abort,{once:true});
-      busy.then(()=>{
-        signal?.removeEventListener('abort',abort);
-        resolve();
-      });
-    });
-  }
+function waitForProvider(endpoints,signal){
   signal?.throwIfAborted();
-  let release;
-  providerQueue.set(endpoint,new Promise(resolve=>{release=resolve;}));
-  try {
+  return new Promise((resolve,reject)=>{
+    const cleanup=()=>{
+      waitingForProvider.delete(wake);
+      signal?.removeEventListener('abort',abort);
+    };
+    const wake=endpoint=>{if(endpoints.includes(endpoint)){cleanup();resolve();}};
+    const abort=()=>{cleanup();reject(signal.reason);};
+    waitingForProvider.add(wake);
+    signal?.addEventListener('abort',abort,{once:true});
+  });
+}
+async function withProviderSlot(endpoint,task){
+  providerQueue.add(endpoint);
+  try{
     return await task();
-  } finally {
+  }finally{
     providerQueue.delete(endpoint);
-    release();
+    for(const wake of waitingForProvider)wake(endpoint);
   }
 }
 export function isCompleteMapResponse(data){
@@ -90,39 +91,52 @@ export async function requestMapData(query,options={}){
 }
 
 async function requestMapAttempt(query,{signal,progress=()=>{},fetchImpl=fetch,timeoutMs=MAP_REQUEST_TIMEOUT_MS,endpoints=MAP_PROVIDERS,preferLastSuccessful=true,budget,onBytes,onSuccess,onAccessDenied,firstResponseMs=FIRST_RESPONSE_MS,maxBytes,decodeBytes}={}){
-  if(preferLastSuccessful)endpoints=rankProviders(endpoints);
-  else endpoints=[...endpoints].sort((a,b)=>Number(providerQueue.has(a))-Number(providerQueue.has(b)));
-  const errors=[],retryEndpoints=[];
-  for(let i=0;i<endpoints.length;i++){
+  const remaining=[...endpoints],errors=[],retryEndpoints=[];
+  while(remaining.length){
     signal?.throwIfAborted();
-    const paused=pausedReason(endpoints[i]);
-    if(paused){errors.push(new Error(`${new URL(endpoints[i]).hostname}: ${paused}`));retryEndpoints.push(endpoints[i]);continue;}
+    // A district survey may keep one service busy for a long time. Queue
+    // for the whole eligible pool so a core layer can use the next free slot.
+    const order=preferLastSuccessful?rankProviders(remaining):remaining;
+    const endpoint=order.find(url=>!providerQueue.has(url)||pausedReason(url));
+    if(!endpoint){await waitForProvider(remaining,signal);continue;}
+    const i=endpoints.length-remaining.length;
+    remaining.splice(remaining.indexOf(endpoint),1);
+    const host=new URL(endpoint).hostname,paused=pausedReason(endpoint);
+    if(paused){errors.push(new Error(`${host}: ${paused}`));retryEndpoints.push(endpoint);continue;}
     try{
-      const data=await withProviderSlot(endpoints[i],signal,async()=>{
-        if(budget && budget.bytes>=budget.maxBytes)throw new DataLimitError('Map download budget reached');
-        const host=new URL(endpoints[i]).hostname;
+      const data=await withProviderSlot(endpoint,async()=>{
+        checkDownloadBudget(budget);
         // A queued request may acquire its slot after a preceding HTTP 429.
-        const reason=pausedReason(endpoints[i]);
+        const reason=pausedReason(endpoint);
         if (reason) throw Object.assign(new Error(host+': '+reason),{transient:true});
         const controller=new AbortController(),abort=()=>controller.abort();
         signal?.addEventListener('abort',abort,{once:true});
         const timer=setTimeout(abort,timeoutMs),started=performance.now();
-        const hasAlternate=endpoints.slice(i+1).some(url=>!providerQueue.has(url)&&!pausedReason(url));
+        const hasAlternate=remaining.some(url=>!providerQueue.has(url)&&!pausedReason(url));
         // Only shorten the wait for headers. A responding server keeps its transfer budget.
         const headerTimer=hasAlternate?setTimeout(()=>{
-          pauseProvider(endpoints[i],'no response from provider');
+          pauseProvider(endpoint,'no response from provider');
           abort();
         },Math.min(firstResponseMs,timeoutMs)):null;
-        progress(`${i?'Trying mirror':'Connecting to'} ${new URL(endpoints[i]).hostname} · provider ${i+1} of ${endpoints.length}`);
+        progress(`${i?'Trying mirror':'Connecting to'} ${host} · provider ${i+1} of ${endpoints.length}`);
         try{
-          const response=await fetchImpl(endpoints[i],{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:`data=${encodeURIComponent(query)}`,signal:controller.signal});
+          let response;
+          try{
+            response=await fetchImpl(endpoint,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:`data=${encodeURIComponent(query)}`,signal:controller.signal});
+          }catch(error){
+            // Some transports include the entire signed URL in a plain Error.
+            // Only a provider hostname belongs in diagnostics and retry notices.
+            if(controller.signal.aborted || error?.name==='AbortError')throw new DOMException('Request aborted','AbortError');
+            if(error?.name==='TimeoutError')throw Object.assign(new Error(host+': request timed out'),{code:'timeout'});
+            throw Object.assign(new Error(host+': connection failed'),{transient:true});
+          }
           clearTimeout(headerTimer);
           if(!response.ok){
             if([429,406].includes(response.status)){
-              pauseProvider(endpoints[i],`HTTP ${response.status} rate limit cooldown`,Math.max(30000,retryAfterMs(response)));
+              pauseProvider(endpoint,`HTTP ${response.status} rate limit cooldown`,Math.max(30000,retryAfterMs(response)));
             }
-            if([408,500,502,503,504].includes(response.status))pauseProvider(endpoints[i],`HTTP ${response.status}`,Math.max(10000,retryAfterMs(response)));
-            if([401,403].includes(response.status)&&!MAP_PROVIDERS.includes(endpoints[i])&&!isRegionalMirror(endpoints[i]))onAccessDenied?.(host);
+            if([408,500,502,503,504].includes(response.status))pauseProvider(endpoint,`HTTP ${response.status}`,Math.max(10000,retryAfterMs(response)));
+            if([401,403].includes(response.status)&&!MAP_PROVIDERS.includes(endpoint)&&!isRegionalMirror(endpoint))onAccessDenied?.(host);
             void response.body?.cancel().catch(()=>{});
             throw Object.assign(new Error(`${host}: HTTP ${response.status}${response.status===429?' rate limit exceeded':''}`),
               {transient:[406,408,429,500,502,503,504].includes(response.status)});
@@ -130,21 +144,21 @@ async function requestMapAttempt(query,{signal,progress=()=>{},fetchImpl=fetch,t
           let bytes;
           if (response.body || response.arrayBuffer) {
             bytes = await readBounded(response,{maxBytes,budget,signal:controller.signal,
-              onProgress:p=>progress(downloadDetail(endpoints[i],p))});
+              onProgress:p=>progress(downloadDetail(endpoint,p))});
           }
           const data = decodeBytes ? decodeBytes(bytes) : bytes ? JSON.parse(new TextDecoder().decode(bytes)) : await response.json();
-          progress(`Checking map data from ${new URL(endpoints[i]).hostname}`);
+          progress(`Checking map data from ${host}`);
           if (!decodeBytes && !isCompleteMapResponse(data)) {
             const reason = mapFailure(data?.remark);
-            if(reason==='quota')pauseProvider(endpoints[i],'API rate limit exceeded',Math.max(30000,retryAfterMs(response)));
+            if(reason==='quota')pauseProvider(endpoint,'API rate limit exceeded',Math.max(30000,retryAfterMs(response)));
             const messages = {quota:'API rate limit exceeded', timeout:'query timed out', size:'response exceeds size limit'};
-            throw Object.assign(new Error(new URL(endpoints[i]).hostname + ': ' +
+            throw Object.assign(new Error(host + ': ' +
               (messages[reason] || 'incomplete map response')), {code:reason,queryTimedOut:reason==='timeout'});
           }
           if (bytes) onBytes?.(bytes);
-          onSuccess?.(endpoints[i]);
+          onSuccess?.(endpoint);
           const elapsed=performance.now()-started;
-          speeds.set(endpoints[i],speeds.has(endpoints[i])?speeds.get(endpoints[i])*.7+elapsed*.3:elapsed);
+          speeds.set(endpoint,speeds.has(endpoint)?speeds.get(endpoint)*.7+elapsed*.3:elapsed);
           return data;
         }catch(error){
           if(error.name==='AbortError'&&!signal?.aborted)throw Object.assign(new Error(host+': request timed out'),{code:'timeout'});
@@ -159,8 +173,8 @@ async function requestMapAttempt(query,{signal,progress=()=>{},fetchImpl=fetch,t
       signal?.throwIfAborted();
       if(mapFailure(error)==='size')throw error;
       errors.push(error);
-      if(error.transient||['quota','timeout'].includes(mapFailure(error)))retryEndpoints.push(endpoints[i]);
-      if(i+1<endpoints.length)progress(`${error.message} · Looking for an available mirror…`);
+      if(error.transient||['quota','timeout'].includes(mapFailure(error)))retryEndpoints.push(endpoint);
+      if(remaining.length)progress(`${error.message} · Looking for an available mirror…`);
     }
   }
   const error=new Error(errors.map(e=>e.message).join(' · ')||'Map service unavailable');

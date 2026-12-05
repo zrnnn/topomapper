@@ -6,8 +6,11 @@ import {MAP_QUERY_TIMEOUT_SECONDS} from './map-service.js';
 import {areaPlan} from './area-plan.js';
 import {selectedLayers} from './layer-selection.js';
 import {waterElevation} from './water-elevation.js';
+import {emptyMapData} from './map-transfer.js';
 
-    export const buildOverpassQuery = (state,bbox,buildingPerimeter,stage,{limit,landmarks=false,buildingSample=false,mappedHeights=true,idPage}={}) => {
+export {emptyMapData} from './map-transfer.js';
+
+    export const buildOverpassQuery = (state,bbox,buildingPerimeter,stage,{limit,landmarks=false,buildingSample=false,mappedHeights=true,idPage,timeoutSeconds}={}) => {
       const layers=selectedLayers(state);
       const parts=layers.buildings && state.outputMode==='3d' && !state.cityOverview &&
         areaPlan(state.renderBbox).km2<=1;
@@ -39,7 +42,7 @@ import {waterElevation} from './water-elevation.js';
       if(!layers.rivers)statements.rivers='';
       if(!layers.roads)statements.roads='';
       const requested=Array.isArray(stage)?stage:[stage];
-      const timeout=buildingSample?14:MAP_QUERY_TIMEOUT_SECONDS;
+      const timeout=timeoutSeconds??(buildingSample?14:MAP_QUERY_TIMEOUT_SECONDS);
       const maxsize=buildingSample?33554432:67108864;
       const selection=`[out:json][maxsize:${maxsize}][timeout:${timeout}];(${requested.map(name=>statements[name]||'').join('')});`;
       if(idPage){
@@ -51,7 +54,6 @@ import {waterElevation} from './water-elevation.js';
     };
 
 
-export const emptyMapData=()=>({buildings:[],waterAreas:[],greenAreas:[],waterLines:[],roadLines:[],labels:[]});
 export function mapProjection(state){
   const {sw,ne}=state.renderBbox;
   const north=latitudeY(ne.lat), scaleX=state.wMm/(ne.lng-sw.lng), scaleY=state.hMm/(latitudeY(sw.lat)-north);

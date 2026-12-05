@@ -112,8 +112,11 @@ test('Cancelling concurrent sections keeps successful geometry and visits only t
 
 test('3D buildings receive a longer time window and regional mirrors stay inside their areas',()=>{
   assert.equal(mapLoadAllowance('3d',{buildings:true}),480000);
+  assert.equal(mapLoadAllowance('3d',{buildings:true},{dense:true}),120000);
+  assert.equal(mapLoadAllowance('3d',{buildings:true},{dense:true,continuation:true}),480000);
   assert.equal(mapLoadAllowance('3d',{buildings:false}),MAP_TOTAL_TIMEOUT_MS);
   assert.equal(mapLoadAllowance('2d',{buildings:true}),MAP_TOTAL_TIMEOUT_MS);
+  assert.equal(mapLoadAllowance('2d',{buildings:false},{dense:true}),120000);
   const box=(lat,lng)=>({sw:{lat,lng},ne:{lat:lat+.02,lng:lng+.02}});
   assert.match(regionalEndpoint(box(41.89,12.49)),/dresel/);
   assert.match(localMirror(box(4.60,-74.08)),/osm\.lat/);

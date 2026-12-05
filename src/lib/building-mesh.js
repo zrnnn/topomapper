@@ -2,7 +2,7 @@ import polygonClipping from 'polygon-clipping';
 import earcut, {flatten, deviation} from 'earcut';
 import {createTerrainSurface} from './mesh.js';
 import {printDetail} from './print-detail.js';
-import {buildingRiseMm} from './estimated-height.js';
+import {buildingRiseMm,hasHeightEvidence} from './estimated-height.js';
 
 class TriangulationError extends Error {}
 
@@ -102,6 +102,7 @@ export function* buildingMeshes(state, buildings, options = {}) {
   if(!Number.isFinite(metresPerMm)||metresPerMm<=0)throw new Error('Generate the map again to establish building scale.');
   const issues=options.issues??{repaired:0,skipped:0};
   const minimum=Math.max(options.minimumHeight??0,generalized ? .2 : 0);
+  const heights={cityScale:generalized,variation:options.variation,nearby:options.nearby};
   for(const building of buildings){
     if(building.landmarkModel){
       const {mesh,credit}=building.landmarkModel;
@@ -111,8 +112,13 @@ export function* buildingMeshes(state, buildings, options = {}) {
       yield {record:building,mesh:{v:mesh.v.map(([x,y,z])=>[x,y,base+z*scale]),t:mesh.t},landmark:building,credit};
       continue;
     }
-    const height=buildingRiseMm(building,metresPerMm,fallback,minimum)*scale;
+    // Vector providers pack disconnected buildings with the same attributes
+    // into one feature. Keep the rings of each roof (including its courtyard)
+    // together, and give each unknown roof its own size, location and seed.
+    const perRoof=building.detailSource==='vector'&&!building.osmRef&&!building.members&&building.polygons.length>1&&!hasHeightEvidence(building.height);
+    const sharedRise=perRoof?0:buildingRiseMm(building,metresPerMm,fallback,minimum,heights);
     for(const polygon of building.polygons){
+      const height=scale*(perRoof?buildingRiseMm(building,metresPerMm,fallback,minimum,{...heights,polygon}):sharedRise);
       const roof=(piece)=>{
         // A mapped height is measured from the lowest contact with the terrain.
         // Sample the actual smoothed mesh along the walls, including courtyards.

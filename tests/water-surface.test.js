@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import init from 'manifold-3d';
 import {buildModel,defaultModel} from '../src/lib/model.js';
 import {buildQuickModel} from '../src/lib/quick-model.js';
@@ -9,7 +10,7 @@ import {boxRing} from '../src/lib/building-shapes.js';
 import {parseMapStage} from '../src/lib/map-parser.js';
 import {stitchTileWater} from '../src/lib/city-tiles.js';
 import {waterElevation} from '../src/lib/water-elevation.js';
-import {readParts} from './read-3mf-parts.js';
+import {readPartMeshes,readParts} from './read-3mf-parts.js';
 import {waterDrawingOutlines} from '../src/lib/water-outlines.js';
 
 const engine=await init();engine.setup();
@@ -35,6 +36,38 @@ function visibleFace(mesh,x,y){
   }
   return visible;
 }
+
+function columnHeights({v,t},x,y){
+  const heights=[];
+  for(const [i,j,k] of t){
+    const [a,b,c]=[v[i],v[j],v[k]];
+    const ux=b[0]-a[0],uy=b[1]-a[1],vx=c[0]-a[0],vy=c[1]-a[1];
+    const det=ux*vy-uy*vx;
+    if(det===0)continue;
+    const u=((x-a[0])*vy-(y-a[1])*vx)/det,w=(ux*(y-a[1])-uy*(x-a[0]))/det;
+    if(u>=0&&w>=0&&u+w<=1)heights.push(a[2]+u*(b[2]-a[2])+w*(c[2]-a[2]));
+  }
+  return heights.sort((a,b)=>a-b);
+}
+
+test('A park along an angled shoreline meets the terrain socket without overlapping or floating',async()=>{
+  const area=JSON.parse(readFileSync(new URL('./fixtures/shoreline-inlay.json',import.meta.url),'utf8'));
+  area.terrainData.h=area.terrainData.h.flat();
+  const config={...settings,base:2,width:240,green:true};
+  const parts=await readPartMeshes(await buildModel(engine,area,config));
+  // Ray checks use the file's actual triangles. Reimporting and triangulating
+  // them again can change very shallow, nearly vertical faces at the boundary.
+  for(const [x,y] of [[12.537,135.437],[12.483,135.483],[12.775133,135.368133]]){
+    const base=columnHeights(parts.get('Terrain'),x,y);
+    const park=columnHeights(parts.get('Green areas'),x,y);
+    assert.equal(base.length,2);
+    assert.equal(park.length,2);
+    near(base[0],0);
+    near(base[1],park[0]);
+    near(park[1]-park[0],1.36);
+    assert.deepEqual(columnHeights(parts.get('Water'),x,y),[]);
+  }
+});
 
 test('Steep shorelines blend to the lake datum in the preview and in the printable terrain',async()=>{
   const lake=rect(40,18,75,82,145);
@@ -160,6 +193,23 @@ test('Connected tile fragments share a lake datum through a bridge; a second res
   }finally{water.delete();roads.delete();base.delete();}
 });
 
+test('An entering river meets the colored lake across the shoreline in preview and 3MF',async()=>{
+  const area={...frame,terrainData:dem,osmData:{
+    waterAreas:[rect(40,30,85,80,145)],
+    waterLines:[[[10,50],[55,50]]]
+  }};
+  const config={...settings,terrain:false,rivers:true};
+  const preview=buildQuickModel(engine,area,config).mesh;
+  const parts=await readParts(engine,await buildModel(engine,area,config));
+  try{
+    assert.equal(hits(parts.get('Rivers'),39.99,50.02).length,2);
+    assert.equal(hits(parts.get('Water'),40.01,50.02).length,2);
+    assert.equal(visibleFace(preview,39.99,50.02)?.color,'#6A9EA9');
+    assert.equal(visibleFace(preview,40.01,50.02)?.color,'#6A9EA9');
+    assert.equal(hits(parts.get('Water'),40.01,60).length,0,'The shoreline clearance stays elsewhere');
+  }finally{for(const solid of parts.values())solid.delete();}
+});
+
 test('Each untagged lake estimates one level from its own shoreline; islands and isolated terrain spikes cannot set it',async()=>{
   const lake=rect(10,20,40,60);
   lake.polygons[0].push(boxRing(21,35,29,44).reverse());
@@ -195,13 +245,32 @@ test('Adjacent impoundments keep distinct datums and a crop entirely inside an u
   const scale=1/metresPerPrintMm(frame.renderBbox,100);
   for(const [records,probes] of [
     [[rect(5,10,50,80,120),rect(50,10,95,80,145)],[[45,20],[55,45]]],
-    [[rect(0,0,100,100)],[[15,50],[85,50]]]
+    // Both probes are on the only visible surface. Its elevation supplies
+    // the print datum even though the source DEM has a submerged gradient.
+    [[rect(0,0,100,100)],[[15,0],[85,0]]]
   ]){
     const area={...frame,terrainData:dem,osmData:{waterAreas:records}};
     const model=await buildModel(engine,area,settings),water=part(model,'Water');
     try{
       for(const [x,relative] of probes)near(hits(water,x,40).at(-1),settings.base+relative*scale);
     }finally{water.delete();}
+  }
+});
+
+test('A more local mapped lake keeps its datum inside a broader overlapping water outline',async()=>{
+  const broad=rect(5,15,85,80,115),local=rect(55,28,92,68,155);
+  const scale=1/metresPerPrintMm(frame.renderBbox,100);
+  for(const waterAreas of [[broad,local],[local,broad]]){
+    const area={...frame,terrainData:dem,osmData:{waterAreas}};
+    const preview=buildQuickModel(engine,area,settings).mesh;
+    const parts=await readParts(engine,await buildModel(engine,area,settings));
+    try{
+      for(const [x,relative] of [[22,15],[63,55],[90,55]]){
+        const height=settings.base+relative*scale;
+        near(visibleFace(preview,x,50)?.height,height);
+        near(hits(parts.get('Water'),x,50).at(-1),height);
+      }
+    }finally{for(const solid of parts.values())solid.delete();}
   }
 });
 
@@ -216,4 +285,59 @@ test('2D joins same-type river reaches even when unrelated ponds exceed a city d
   assert.ok(outlines[0].polygons[0][0].every(([x])=>x===0||x===4));
   assert.equal(outlines[1],ponds[0]);
   assert.equal(waterDrawingOutlines(records),outlines);
+});
+
+test('2D stitches one long connected shoreline past the tile outline budget',()=>{
+  const records=Array.from({length:7100},(_,i)=>rect(i/100,0,(i+1)/100,1));
+  const outlines=waterDrawingOutlines(records);
+  assert.equal(outlines.length,1);
+  const points=outlines[0].polygons[0][0];
+  assert.equal(points.length,5);
+  assert.equal(Math.max(...points.map(p=>p[0])),71);
+});
+
+test('A submerged lakebed adds no backing beneath a flat waterfront city',async()=>{
+  const size=81;
+  const h=Float32Array.from({length:size*size},(_,i)=>{
+    const x=i%size,y=Math.floor(i/size);
+    return x>=26&&x<=54&&y>=26&&y<=54?0:80;
+  });
+  const area={...frame,terrainData:{rows:size,cols:size,min:-80,delta:80,h},
+    osmData:{waterAreas:[rect(25,25,75,75,0)],roadLines:[[[2,50],[98,50]]],
+      buildings:[{id:'house',polygons:[[boxRing(12,12,24,24)]],height:{metres:12}}]}};
+  for(const base of [1,2,4.5]){
+    const config={...settings,base,buildings:true,roads:true};
+    const result=await buildModel(engine,area,config);
+    const quick=buildQuickModel(engine,area,config);
+    const parts=await readParts(engine,result);
+    try{
+      const land=hits(parts.get('Terrain'),10,32);
+      near(land[0],0);near(land.at(-1),base);
+      near(hits(parts.get('Water'),43,33).at(-1),base);
+      near(hits(parts.get('Water'),43,33)[0],Math.max(.2,base-1));
+      near(hits(parts.get('Terrain'),43,33).at(-1),Math.max(.2,base-1));
+      near(hits(parts.get('Roads'),47,50).at(-1),base+.25);
+      near(hits(parts.get('Buildings'),18,18)[0],Math.max(.2,base-1));
+      near(visibleFace(quick.mesh,10,32).height,base);
+      near(result.reliefHeight,0);near(quick.reliefHeight,0);
+      assert.ok(parts.get('Buildings').boundingBox().max[2]>base);
+      near(result.totalHeight,parts.get('Buildings').boundingBox().max[2]);
+      near(quick.totalHeight,result.totalHeight);
+    }finally{for(const solid of parts.values())solid.delete();}
+  }
+});
+
+test('Depth outside a circular print does not lift the printed plateau',async()=>{
+  const size=41;
+  const h=Float32Array.from({length:size*size},(_,i)=>i%size<4&&Math.floor(i/size)<4?0:80);
+  const area={...frame,shape:'circle',terrainData:{rows:size,cols:size,h,min:-80,delta:80},osmData:{}};
+  const config={...settings,base:2};
+  const result=await buildModel(engine,area,config),quick=buildQuickModel(engine,area,config);
+  const parts=await readParts(engine,result);
+  try{
+    near(hits(parts.get('Terrain'),50,50).at(-1),2);
+    near(visibleFace(quick.mesh,50,50).height,2);
+    near(result.volume,Math.PI*50**2*2,30);
+    near(result.reliefHeight,0);
+  }finally{for(const solid of parts.values())solid.delete();}
 });

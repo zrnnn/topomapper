@@ -234,15 +234,13 @@ async function discoverLandmarks(bounds,{lookup,signal,progress,previous,recover
   return {frame,pending:missing,percent,elements,ids:[...seen],reason,canResume};
 }
 
-export async function loadLandmarkModels(state,{lookup,getEngine,signal,deadline,budget,progress=()=>{},fetchImpl=fetch,previous,nearbySearch=nearbyLandmarks}){
+export async function loadLandmarkModels(state,{lookup,getEngine,signal,deadline,budget,progress=()=>{},fetchImpl=fetch,previous,nearbySearch=nearbyLandmarks,onModels}){
   progress('Checking OpenStreetMap for linked landmark models');
   const searchOptions={lookup,signal,progress,previous};
-  const [firstSearch,nearby]=await Promise.all([discoverLandmarks(state.renderBbox,searchOptions),nearbySearch(state,{signal,budget,fetchImpl})]);
-  let search=firstSearch;
   const assets=new Map(),models=[],settled=new Set(),issues=new Map(),retryAssets=new Set();
   let triangles=0;
   const cooldown=new Map(),assetHosts=new Map();
-  async function place(element){
+  async function place(element,publish){
     const key=element.type+'/'+element.id;
     if(settled.has(key))return;
     const {id,url,source,credit}=landmarkAsset(element),name=String(element.tags.name||`Landmark ${id}`).slice(0,120);
@@ -287,6 +285,7 @@ export async function loadLandmarkModels(state,{lookup,getEngine,signal,deadline
         if(duplicate<0)models.push(candidate);
         else models[duplicate]=candidate;
         triangles=total;
+        if(publish)onModels?.(models.slice());
       }
       settled.add(key);issues.delete(key);retryAssets.delete(key);
     }catch(error){
@@ -296,11 +295,25 @@ export async function loadLandmarkModels(state,{lookup,getEngine,signal,deadline
       issues.set(key,`${name}: ${error.message}`);
     }
   }
-  async function placeAvailable(){
-    for(const element of [...search.elements,...nearby.elements.slice(0,MAX_CANDIDATES)]){
+  async function placeCandidates(elements,publish=false){
+    for(const element of elements){
       if(signal.aborted||models.length>=MAX_ASSETS)break;
-      await place(element);
+      await place(element,publish);
     }
+  }
+  // The bundled index is available before either remote discovery request.
+  // Start its best two candidates, leaving room for linked OSM placements.
+  let earlyModels;
+  const [firstSearch,nearby]=await Promise.all([
+    discoverLandmarks(state.renderBbox,searchOptions),
+    nearbySearch(state,{signal,budget,fetchImpl,onCatalog:elements=>{
+      earlyModels=placeCandidates(elements.slice(0,2),true);
+    }})
+  ]);
+  await earlyModels;
+  let search=firstSearch;
+  async function placeAvailable(){
+    await placeCandidates([...search.elements,...nearby.elements.slice(0,MAX_CANDIDATES)]);
   }
   await placeAvailable();
   // A first survey leaves room for early downloads. Continue unfinished

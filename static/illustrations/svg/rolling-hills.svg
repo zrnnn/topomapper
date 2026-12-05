@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Rolling hills</title>
+  <desc>Two rounded hills marked with short contour lines.</desc>
+  <g fill="none" stroke="#554738" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(0 4) scale(1)"><ellipse cx="64" cy="103" rx="43" ry="6" fill="#9b795a" stroke="none" opacity=".18"/><path d="M14 68v11q0 3 6 6l37 19q6 3 12 0l38-21q6-3 6-7V64L63 88Z" fill="#cb9d77"/><path d="M63 93v13q3 0 6-2l38-21q6-3 6-7V64Z" fill="#b98364" stroke="none"/><path d="M14 67q0-2 6-5l37-21q6-3 12 0l39 20q10 5 0 11L69 94q-6 3-12 0L19 75q-6-3-5-8Z" fill="#c7d0a6"/><path d="M20 78l17 9m7 4 14 7m17-1 15-8m6-4 9-5" fill="none" stroke="#a57053" stroke-width="1.2"/></g><path d="M24 70q12-6 20-21 7-15 16-10 7 3 13 16 6-10 15-10 10 0 17 27L64 94Z" fill="#93a781"/><path d="M49 85q9-2 17-13 8-11 24-19 8 5 15 19L64 94Z" fill="#c7d0a6" stroke="none"/><path d="M39 70q13-8 15-16 4-8 9-3m11 26q6-10 15-12m-48 8 7-3m16 13 12-6" fill="none" stroke="#5f775e" stroke-width="1.35"/><ellipse cx="91" cy="31" rx="9" ry="9" fill="#e2c283" stroke="none" />
+  </g>
+</svg>

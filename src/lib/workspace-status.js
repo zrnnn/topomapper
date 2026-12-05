@@ -17,6 +17,7 @@ export function createWorkspaceStatus(root=document){
   const useLoaded=card.querySelector('[data-activity-use-loaded]');
   card.oncancel=event=>{event.preventDefault();cancel.click();};
   const priority={export:4,area:3,model:2,preview:1};
+  let timer;
   function requestCancel(callback,current){
     if(!callback || cancelling===current.token)return;
     cancelling=current.token;
@@ -25,6 +26,11 @@ export function createWorkspaceStatus(root=document){
   }
   function render(){
     const active=[...jobs.entries()].filter(([,j])=>j.state==='loading').sort(([a],[b])=>(priority[b]||0)-(priority[a]||0));
+    if(active.length && !root.hidden){
+      timer??=setInterval(render,1000);
+    }else if(timer!==undefined){
+      clearInterval(timer);timer=undefined;
+    }
     const current=active[0]?.[1]||last;
     if(!active.length){
       if(card.open)card.close();
@@ -38,25 +44,35 @@ export function createWorkspaceStatus(root=document){
       useLoaded.disabled=!!stopping;
       useLoaded.onclick=()=>requestCancel(current.useLoaded,current);
       card.dataset.activityState=current.state;
-      card.querySelector('[data-activity-title]').textContent=current.title||'Working';
-      card.querySelector('[data-activity-detail]').textContent=stopping?'Cancelling…':current.detail||'Please wait…';
-      const bar=card.querySelector('progress'),known=Number.isFinite(current.percent);
-      if(known)bar.value=Math.max(0,Math.min(100,current.percent));else if(current.state==='loading')bar.removeAttribute('value');else bar.value=current.state==='success'?100:0;
-      const seconds=Math.floor((Date.now()-current.started)/1000);
-      const eta=current.etaSeconds;
-      const timing=Number.isFinite(eta)?(eta<=5?'~5 s':eta<60?'~'+Math.ceil(eta/5)*5+' s':'~'+Math.ceil(eta/60)+' min')+' left in batch':seconds+' s elapsed';
-      card.querySelector('[data-activity-value]').textContent=[known?`${Math.round(current.percent)}%`:'',current.state==='loading'?timing:''].filter(Boolean).join(' · ');
-      bar.setAttribute('aria-label',(current.title||'Current operation')+(current.state==='loading'?(known?' — stage progress':' — progress unknown'):''));
+      const title=stopping?'Cancelling…':current.title||'Working';
+      const heading=card.querySelector('[data-activity-title]');
+      if(heading.textContent!==title)heading.textContent=title;
+      const {percent,etaSeconds:eta,overall,searchSeconds}=current.readProgress?.()??current;
+      const bar=card.querySelector('progress'),known=Number.isFinite(percent);
+      if(known)bar.value=Math.max(0,Math.min(100,percent));else if(current.state==='loading')bar.removeAttribute('value');else bar.value=current.state==='success'?100:0;
+      const now=Date.now(),seconds=Math.floor((now-current.started)/1000);
+      const remaining=Number.isFinite(eta)?eta-(current.readProgress?0:(now-current.updatedAt)/1000):null;
+      const timeLabel=value=>value<60?Math.max(5,Math.ceil(value/5)*5)+' s':Math.ceil(value/30)/2+' min';
+      const timing=remaining>0
+        ? '~'+timeLabel(remaining)+(overall?' left':' left in batch')
+        : seconds+' s elapsed'+(searchSeconds?` · Building search up to ${timeLabel(searchSeconds)}`:'');
+      card.querySelector('[data-activity-value]').textContent=[known?`${Math.round(percent)}%`:'',current.state==='loading'?timing:''].filter(Boolean).join(' · ');
+      bar.setAttribute('aria-label',(current.title||'Current operation')+(current.state==='loading'?(known?(overall?' — overall progress':' — stage progress'):' — progress unknown'):''));
     }
     if(active.length && !card.open)card.showModal();
   }
-  const timer=setInterval(render,1000);
+  const visibility=()=>{
+    card.dataset.background=String(!!root.hidden);
+    render();
+  };
+  root.addEventListener?.('visibilitychange',visibility);
+  visibility();
   return {busy:()=>card.open,focus(key){last=jobs.get(key)||last;render();},clear(key){jobs.delete(key);last=[...jobs.values()].sort((a,b)=>b.sequence-a.sequence)[0];render();},update(key,value){
-    const previous=jobs.get(key),continuing=previous?.state==='loading';
-    const job={...value,state:value.state||'loading',started:continuing?previous.started:Date.now(),token:continuing?previous.token:Symbol(),sequence:++sequence};
+    const previous=jobs.get(key),continuing=previous?.state==='loading',now=Date.now();
+    const job={...value,state:value.state||'loading',started:continuing?previous.started:now,updatedAt:now,token:continuing?previous.token:Symbol(),sequence:++sequence};
     jobs.set(key,job);last=job;render();
   },navigation(options){
     const availability=workflowAvailability(options);
     root.querySelectorAll('[data-workspace-step]').forEach(button=>{const item=availability[button.dataset.workspaceStep];button.disabled=item.disabled;button.dataset.tooltipDetail=item.reason;button.dataset.complete=String(!!item.complete);item.current?button.setAttribute('aria-current','step'):button.removeAttribute('aria-current');});
-  },dispose(){clearInterval(timer);if(card.open)card.close();}};
+  },dispose(){clearInterval(timer);root.removeEventListener?.('visibilitychange',visibility);if(card.open)card.close();}};
 }

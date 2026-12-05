@@ -92,22 +92,35 @@ function waterBodies(engine,input,geometry,scale,keep){
   }
   for(const piece of levelMask.decompose()){
     keep(piece);
-    const {min,max}=piece.bounds(),levels=new Map();
+    const {min,max}=piece.bounds(),levels=new Set(),candidates=[];
     for(const record of lookup({minX:min[0],minY:min[1],maxX:max[0],maxY:max[1]})){
-      if(!known.has(record))known.set(record,keep(new C(record.polygons.flat(),'NonZero')));
-      const hit=keep(piece.intersect(known.get(record)));
+      if(!known.has(record)){
+        const section=keep(new C(record.polygons.flat(),'NonZero'));
+        known.set(record,{section,area:section.area()});
+      }
+      const {section,area}=known.get(record),hit=keep(piece.intersect(section));
       if(hit.area()>1e-8){
-        if(!levels.has(record.waterLevelM))levels.set(record.waterLevelM,[]);
-        levels.get(record.waterLevelM).push(hit);
+        levels.add(record.waterLevelM);
+        candidates.push({level:record.waterLevelM,hit,area});
       }
     }
     if(levels.size<=1){add(piece,levels.keys().next().value);continue;}
-    // Two tagged reservoirs may meet at a dam. Keep their individual datums.
+    // Keep distinct datums at dams. In an overlap, the more local outline
+    // takes priority over a broader polygon from another provider or zoom.
+    candidates.sort((a,b)=>a.area-b.area||a.level-b.level);
+    const assigned=new Map();
     let remaining=piece;
-    for(const [level,hits] of levels){
-      const covered=keep(remaining.intersect(keep(C.union(hits))));
-      for(const body of covered.decompose())add(keep(body),level);
+    for(const {level,hit} of candidates){
+      if(remaining.isEmpty())break;
+      const covered=keep(remaining.intersect(hit));
+      if(covered.isEmpty())continue;
+      if(!assigned.has(level))assigned.set(level,[]);
+      assigned.get(level).push(covered);
       remaining=keep(remaining.subtract(covered));
+    }
+    for(const [level,sections] of assigned){
+      const region=sections.length===1?sections[0]:keep(C.union(sections));
+      for(const body of region.decompose())add(keep(body),level);
     }
     for(const body of remaining.decompose())add(keep(body));
   }
@@ -156,6 +169,17 @@ function gradeShoreline(grid,{rows,cols,stepX,stepY},bodies,frame,width,scale){
   }
 }
 
+// Boolean cuts retain the original face groups. Measuring just the surviving
+// land surface excludes buried lakebeds, bottom caps and vertical frame walls.
+function lowestLand(solid,topID,low){
+  const {triVerts,vertProperties,numProp,runIndex,runOriginalID}=solid.getMesh();
+  for(let run=0;run<runOriginalID.length;run++){
+    if(runOriginalID[run]!==topID)continue;
+    for(let i=runIndex[run];i<runIndex[run+1];i++)low=Math.min(low,vertProperties[triVerts[i]*numProp+2]);
+  }
+  return low;
+}
+
 // Replace complete vertical columns so high DEM samples cannot break through
 // the water, and low DEM samples receive ground beneath the thin colored skin.
 export function modelTerrain(engine,input,settings,options,keep){
@@ -180,7 +204,7 @@ export function modelTerrain(engine,input,settings,options,keep){
   }
   const levels=[...groups].map(([z,sections])=>({z,section:sections.length===1?sections[0]:keep(engine.CrossSection.union(sections))}));
   const top=levels.reduce((max,b)=>Math.max(max,b.z),base+options.targetHeight);
-  const changed=!!levels.length && (options.targetHeight>0||levels.some(b=>b.z!==settings.base));
+  const changed=!!levels.length && (options.targetHeight>0||levels.some(b=>b.z!==base));
   const flat=!options.targetHeight && !changed;
   const fromMesh=m=>keep(manifoldMesh(engine,m));
   // Reuse a single water cutter for all ordinary bands. A skyscraper socket
@@ -211,6 +235,26 @@ export function modelTerrain(engine,input,settings,options,keep){
     const river=keep(rawBand.intersect(keep(reach.extrude(top+1))));
     return levels.length?keep(river.add(stack(z=>z,lower,section))):river;
   }
+  function surfaceSkin(lower){
+    const bands=new Map();
+    return (section,rise,layer)=>{
+      if(layer==='water')return waterSkin(section,lower);
+      // Parks and river lines have already been clipped against the water
+      // mask. Roads can cross a level body and need both heights.
+      const crossesWater=changed&&layer!=='green'&&layer!=='rivers';
+      const land=crossesWater?keep(section.subtract(levelMask)):section;
+      // Check each datum against only the submerged road network. A city
+      // can have hundreds of water levels and thousands of dry streets.
+      const wet=crossesWater?keep(section.intersect(levelMask)):null;
+      const level=wet&&!wet.isEmpty()?stack(z=>z+rise,lower,wet):null;
+      if(level&&land.isEmpty())return level;
+      // Clip the footprint before intersecting it with the terrain band.
+      // Intersecting after a 3D shoreline cut can tilt the socket walls.
+      if(!bands.has(rise))bands.set(rise,fromMesh(terrainBand(mesh,z=>z+rise,lower)));
+      const draped=keep(bands.get(rise).intersect(keep(land.extrude(top+rise+1))));
+      return level&&!level.isEmpty()?keep(draped.add(level)):draped;
+    };
+  }
   let surface=mesh.surface;
   if(changed){
     const lookup=footprintIndex(bodies,s.wMm,s.hMm);
@@ -221,6 +265,28 @@ export function modelTerrain(engine,input,settings,options,keep){
       return mesh.surface.heightAt(x,y);
     }};
   }
-  return {mesh,surface,mask,top,flat,band,waterSkin,
-    get ground(){return ground??=replace(fromMesh(mesh),z=>z,()=>0);}};
+  let low=Infinity,high=-Infinity;
+  if(changed){
+    const topID=engine.Manifold.reserveIDs(2);
+    const raw=keep(manifoldMesh(engine,mesh,{runIndex:Uint32Array.of(0,3*mesh.topFaces,3*mesh.t.length),
+      runOriginalID:Uint32Array.of(topID,topID+1)}));
+    ground=replace(raw,z=>z,()=>0);
+    for(const level of levels)low=Math.min(low,level.z);
+    if(low>settings.base)low=lowestLand(ground,topID,low);
+    high=ground.boundingBox().max[2];
+  }else{
+    for(let i=0;i<mesh.topVertices;i++){
+      const z=mesh.v[i][2];
+      low=Math.min(low,z);high=Math.max(high,z);
+    }
+  }
+  if(!Number.isFinite(low)||!Number.isFinite(high))throw new Error('The printable terrain has no measurable surface.');
+  const bottomZ=Math.max(0,low-settings.base);
+  // Keep the construction datum for shoreline and socket operations. Raise
+  // the underside alone, then place every finished part on the same print bed.
+  const above=(solid,z)=>bottomZ && solid.boundingBox().min[2]<z
+    ?keep(solid.trimByPlane([0,0,1],z)):solid;
+  let backing;
+  return {mesh,surface,mask,top,flat,band,surfaceSkin,bottomZ,reliefHeight:Math.max(0,high-low),above,
+    get ground(){return backing??=above(ground??fromMesh(mesh),bottomZ);}};
 }

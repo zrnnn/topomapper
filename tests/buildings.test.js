@@ -5,6 +5,7 @@ import {buildingHeight,parseBuildings,clipBuildings,buildingPath,prepareBuilding
 import {extrudeBuilding,buildBuildingMeshes} from '../src/lib/building-mesh.js';
 import {create3mf} from '../src/lib/three-mf.js';
 import {DESIGN_PRESETS,applyDesignPreset} from '../src/lib/presets.js';
+import {createGeometry} from '../src/lib/geometry.js';
 
 const square=[[0,0],[10,0],[10,10],[0,10],[0,0]],hole=[[3,3],[3,7],[7,7],[7,3],[3,3]];
 const way=(id,ring,tags={building:'yes'})=>({type:'way',id,tags,geometry:ring.map(([lon,lat])=>({lat,lon}))});
@@ -49,6 +50,20 @@ test('Building clipping retains holes and splits disconnected concave intersecti
   const u=[[0,0],[10,0],[10,10],[7,10],[7,3],[3,3],[3,10],[0,10],[0,0]];
   const split=clipBuildings([{polygons:[[u]]}],[[0,5],[10,5],[10,10],[0,10]]);
   assert.equal(split[0].polygons.length,2);
+});
+test('Interior rings keep their courtyard and features crossing a curved frame still clip',()=>{
+  const {getClipPolygon}=createGeometry({wMm:24,hMm:24,shape:'circle'});
+  const interior=square.map(([x,y])=>[x+7,y+7]);
+  const courtyard=hole.map(([x,y])=>[x+7,y+7]);
+  const edge=square.map(([x,y])=>[x-5,y+7]);
+  const outlines=clipBuildings([
+    {id:'interior',polygons:[[interior,courtyard]]},
+    {id:'edge',polygons:[[edge]]}
+  ],getClipPolygon());
+  assert.equal(outlines[0].polygons[0].length,2);
+  assert.deepEqual(outlines[0].polygons[0],[interior,courtyard]);
+  assert.ok(outlines[1].polygons[0][0].length>5,'The crossing acquires vertices along the curved frame');
+  for(const [x,y] of outlines[1].polygons.flat(2))assert.ok(Math.hypot(x-12,y-12)<=12+1e-8);
 });
 for(const [name,polygon,area] of [['rectangle',[square],100],['courtyard',[square,hole],84],['concave',[[[0,0],[10,0],[10,3],[3,3],[3,10],[0,10],[0,0]]],51]]) {
   test(`${name}: extruded building has outward, closed walls and correct volume`,()=>{
@@ -127,4 +142,15 @@ test('A footprint that collapses at mesh precision leaves adjacent buildings pri
   assert.equal(meshes[0].record.id,healthy.id);
   assert.deepEqual(issues,{repaired:0,skipped:1});
   checkSolid(meshes[0].mesh);
+});
+
+test('Rectangle clips retain canonical winding in both directions and omit edge-only contacts',()=>{
+  const clip=[[2,2],[8,2],[8,12],[2,12]];
+  for(const ring of [square,square.toReversed(),[[10,0],[10,10],[0,10],[0,0]]]){
+    assert.deepEqual(clipBuildings([{polygons:[[ring]]}],clip)[0].polygons,
+      [[[[2,2],[8,2],[8,10],[2,10],[2,2]]]]);
+  }
+  assert.deepEqual(clipBuildings([{polygons:[[square]]}],[[10,0],[12,0],[12,6],[10,6]]),[]);
+  const trapezoid=[[1,1],[9,1],[8,8],[2,8],[1,1]];
+  assert.deepEqual(clipBuildings([{polygons:[[trapezoid]]}],square.slice(0,4))[0].polygons,[[trapezoid]]);
 });

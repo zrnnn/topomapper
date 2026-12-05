@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Waterfall</title>
+  <desc>A blue stream spilling over layers of exposed rock.</desc>
+  <g fill="none" stroke="#554738" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(0 7) scale(1)"><ellipse cx="64" cy="103" rx="43" ry="6" fill="#9b795a" stroke="none" opacity=".18"/><path d="M14 68v11q0 3 6 6l37 19q6 3 12 0l38-21q6-3 6-7V64L63 88Z" fill="#cb9d77"/><path d="M63 93v13q3 0 6-2l38-21q6-3 6-7V64Z" fill="#b98364" stroke="none"/><path d="M14 67q0-2 6-5l37-21q6-3 12 0l39 20q10 5 0 11L69 94q-6 3-12 0L19 75q-6-3-5-8Z" fill="#969e86"/><path d="M20 78l17 9m7 4 14 7m17-1 15-8m6-4 9-5" fill="none" stroke="#a57053" stroke-width="1.2"/></g><path d="M24 62l34-21 34 8 9 19-42 23-35-15Z" fill="#bba487"/><path d="M56 52q14 1 25 6l-9 6q-8 4-10 16l2 19-12 5-4-22q1-14 9-19l7-5Z" fill="#7ea4a9"/><path d="M58 54q9 2 14 4l-10 8q-8 7-7 17l3 15m5-24q-4 8-1 15" fill="none" stroke="#e4efdf" stroke-width="1.5"/><path d="m35 70 11 5m-15 1 13 6m25 2 17-10" fill="none" stroke="#94765f" stroke-width="1.35"/><ellipse cx="57" cy="105" rx="14" ry="4" fill="#e4efdf" stroke="#6d9496" />
+  </g>
+</svg>

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Folded map</title>
+  <desc>A pocket map with contour lines and a sketched route.</desc>
+  <g fill="none" stroke="#554738" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="64" cy="96" rx="39" ry="7" fill="#9b795a" stroke="none" opacity=".18"/><path d="M13 44 41 33l26 11 30-10 16 49-29 11-28-10-28 11Z" fill="#fff9ed"/><path d="M41 33 56 84l28 10L67 44Z" fill="#e7dfc8"/><path d="M13 44 41 33l15 51-28 11Z" fill="#d9dfba"/><path d="M81 57q12-8 18 0 6 7-3 11m-71-9q6 2 10-2 6-4 10 1m-14 10 9-1m49 13 13-5" fill="none" stroke="#6f866c" stroke-width="1.4"/><path d="M32 79q5-17 21-16t18 7q3 10 20-9" fill="none" stroke="#b56656" stroke-width="1.3" stroke-dasharray="2 4"/><ellipse cx="91" cy="61" rx="3" ry="3" fill="#d2856d" stroke="#554738" />
+  </g>
+</svg>

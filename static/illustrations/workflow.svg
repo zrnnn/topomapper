@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="32" viewBox="0 0 160 32">
+  <title>Topomapper workflow symbols</title>
+  <defs>
+    <symbol id="area" viewBox="0 0 28 28">
+      <g stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" fill="none">
+        <path d="m3 20 7-3 10 1 5 3-10 4Z" fill="currentColor" fill-opacity=".16"/>
+        <path d="M20 9c0 4-6.2 10.2-6.2 10.2S7.7 13 7.7 9a6.2 6.2 0 1 1 12.3 0Z"/>
+        <circle cx="13.8" cy="8.7" r="2.35" fill="currentColor" fill-opacity=".24"/>
+      </g>
+    </symbol>
+    <symbol id="format" viewBox="0 0 28 28">
+      <g stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" fill="none">
+        <path d="m3.3 7 6.5-2.7 8.6 3.2 6.3-2.5-.3 16-6.2 2.7-8.5-3.1-6.7 2.6Z"/>
+        <path d="m9.8 4.3 8.6 3.2-.2 16.2-8.5-3.1Z" fill="currentColor" fill-opacity=".18"/>
+        <path d="m5.8 14.8 2-1.6m5.1-.5 2.7 2m4.5-2.1 1.6-1.6"/>
+      </g>
+    </symbol>
+    <symbol id="layers" viewBox="0 0 28 28">
+      <g stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" fill="none">
+        <path d="m2.8 10.2 11.1-6 11.3 6-11.3 6Z" fill="currentColor" fill-opacity=".17"/>
+        <path d="m3.4 15 10.5 5.6L24.7 15M3.4 19.8l10.5 5.4 10.8-5.4"/>
+        <path d="M9.3 10.2c2.6-.1 2.1-2.4 4.9-2.3 1.4 0 1.6 1.3 3.2 1.3"/>
+      </g>
+    </symbol>
+    <symbol id="preview" viewBox="0 0 28 28">
+      <g stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" fill="none">
+        <path d="M2.2 14s4.8-7.9 11.9-7.9S25.8 14 25.8 14s-5 7.8-11.7 7.8S2.2 14 2.2 14Z"/>
+        <circle cx="14" cy="14" r="4.8" fill="currentColor" fill-opacity=".18"/>
+        <path d="m10.5 16 3.7-4.8 3.2 4.4"/>
+      </g>
+    </symbol>
+    <symbol id="export" viewBox="0 0 28 28">
+      <g stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" fill="none">
+        <path d="m4 18.2 4.8-2.5m10.3.1 4.9 2.4v3l-10 4-10-4Z" fill="currentColor" fill-opacity=".16"/>
+        <path d="m4.2 18.5 9.8 3.8 9.8-3.8M14 3.5v13m-4.4-4.3 4.4 4.4 4.4-4.4"/>
+      </g>
+    </symbol>
+  </defs>
+  <g color="#564839">
+    <use href="#area" x="2" y="2" width="28" height="28"/>
+    <use href="#format" x="34" y="2" width="28" height="28"/>
+    <use href="#layers" x="66" y="2" width="28" height="28"/>
+    <use href="#preview" x="98" y="2" width="28" height="28"/>
+    <use href="#export" x="130" y="2" width="28" height="28"/>
+  </g>
+</svg>

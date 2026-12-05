@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildingRiseMm} from '../src/lib/estimated-height.js';
+import {buildingRiseMm,neighborhoodHeights} from '../src/lib/estimated-height.js';
 import {buildingUse,parseBuildings} from '../src/lib/buildings.js';
 import {aggregateBuildingBlocks} from '../src/lib/print-detail.js';
 import {boxRing,smallBuildingGroups} from '../src/lib/building-shapes.js';
@@ -39,8 +39,8 @@ test('City print floors preserve visible height variation, while known heights a
   for(const source of ['fallback','urban']){
     const heights=Array.from({length:80},(_,i)=>buildingRiseMm(
       {...building,id:source+'/'+i,detailSource:'census',height:{source,metres:9}},200,9,.75));
-    assert.ok(heights.every(h=>h>=.75 && h<=1.125));
-    assert.ok(Math.max(...heights)-Math.min(...heights)>.2);
+    assert.ok(heights.every(h=>h>=.75 && h<=2.25));
+    assert.ok(Math.max(...heights)-Math.min(...heights)>1.2);
   }
   const osm={type:'way',id:1,tags:{building:'yes','building:use':'garage'},
     geometry:building.polygons[0][0].map(([lon,lat])=>({lon,lat}))};
@@ -68,4 +68,23 @@ test('Both city grouping paths retain supplied roof heights and recognize all-un
     assert.equal(b.height.source,'block');
     assert.ok(Math.abs(b.height.metres-known)<1e-10);
   }
+});
+
+test('Local roof medians guide estimates without letting a landmark or one outlier set the neighborhood',()=>{
+  const mapped=(x,y,metres)=>({polygons:[[boxRing(x,y,x+2,y+2)]],height:{metres,source:'height'}});
+  const houses=[0,5,10,15].map(x=>mapped(10+x,15,4));
+  const offices=[0,5,10,15].map(x=>mapped(610+x,15,24));
+  const records=[...houses,...offices,mapped(25,25,270),
+    {...mapped(20,25,800),landmark:true},{...mapped(20,20,900),height:{metres:900,source:'fallback'}}];
+  const nearby=neighborhoodHeights(records,1);
+  assert.ok(nearby(20,18,9)<-.9);
+  assert.ok(nearby(620,18,9)>.9);
+  assert.equal(nearby(320,400,9),0);
+  assert.equal(neighborhoodHeights([records.at(-1)],1),undefined);
+  assert.ok(neighborhoodHeights([mapped(20,18,300)],1)(20,18,9)<.25);
+  assert.equal(neighborhoodHeights(records.reverse(),1)(20,18,9),nearby(20,18,9));
+  const estimate=(x,variation)=>buildingRiseMm({...building,polygons:[[boxRing(x,14,x+10,29)]]},1,9,0,{nearby,variation});
+  assert.ok(estimate(610,100)>estimate(10,100));
+  assert.equal(estimate(610,0),9);
+  assert.equal(estimate(10,50),(9+estimate(10,100))/2);
 });

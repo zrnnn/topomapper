@@ -1,5 +1,5 @@
 import {selectionPolicy} from './selection-policy.js';
-import {metresPerPrintMm,MIN_PRINT_WIDTH_MM} from './print-detail.js';
+import {metresPerPrintMm,MIN_PRINT_WIDTH_MM} from './area-plan.js';
 
 export const LAYER_CHOICES=[
   ['terrain','Terrain relief','Elevation, shading and contour lines'],

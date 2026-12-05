@@ -1,21 +1,20 @@
 <script>
   import { onMount } from 'svelte';
   import {version} from '../../package.json';
-  import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import BookOpen from '@lucide/svelte/icons/book-open';
+  import X from '@lucide/svelte/icons/x';
+  import sydneyMap from '$lib/images/format-artwork.webp';
+  import k2Model from '$lib/images/format-relief.webp';
   import Box from '@lucide/svelte/icons/box';
   import Building2 from '@lucide/svelte/icons/building-2';
   import Circle from '@lucide/svelte/icons/circle';
-  import Eye from '@lucide/svelte/icons/eye';
   import Hexagon from '@lucide/svelte/icons/hexagon';
   import Landmark from '@lucide/svelte/icons/landmark';
   import Layers3 from '@lucide/svelte/icons/layers-3';
-  import MapPin from '@lucide/svelte/icons/map-pin';
   import MapIcon from '@lucide/svelte/icons/map';
   import Mountain from '@lucide/svelte/icons/mountain';
-  import PanelsTopLeft from '@lucide/svelte/icons/panels-top-left';
   import RectangleHorizontal from '@lucide/svelte/icons/rectangle-horizontal';
   import RectangleVertical from '@lucide/svelte/icons/rectangle-vertical';
   import Search from '@lucide/svelte/icons/search';
@@ -23,20 +22,36 @@
   import { base } from '$app/paths';
   import { describeError } from '$lib/operation-status';
   import { DESIGN_PRESETS } from '$lib/presets';
-  import { MODEL_PRESETS,MODEL_LAYERS } from '$lib/model';
-  import { ULTRA_MESH_RESOLUTION } from '$lib/mesh';
+  import { MODEL_PRESETS,MODEL_LAYERS,ULTRA_MESH_RESOLUTION } from '$lib/model-settings';
   import WorkflowChrome from '$lib/WorkflowChrome.svelte';
+  import WorldBuilding from '$lib/WorldBuilding.svelte';
   import {LAYER_CHOICES} from '$lib/layer-selection.js';
   import {attachTooltips} from '$lib/tooltips.js';
 
   import {keyedProviders} from '$lib/map-providers.js';
   let overpassProvider='';
+  let guideDialog, guideUrl='';
+  function openGuide(event){
+    if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||!guideDialog?.showModal)return;
+    event.preventDefault();
+    guideUrl=event.currentTarget.href;
+    guideDialog.showModal();
+  }
+  function bindGuideKeyboard(event){
+    // Key events inside the guide document do not bubble out to the dialog.
+    event.currentTarget.contentDocument?.addEventListener('keydown',key=>{
+      if(key.key==='Escape'&&!key.defaultPrevented){
+        key.preventDefault();
+        guideDialog.close();
+      }
+    });
+  }
   const steps=[
-    ['area','Area',MapPin,'Choose the place and frame to map.'],
-    ['format','Format',PanelsTopLeft,'Choose a 2D map or a 3D print.'],
-    ['layers','Layers',Layers3,'Choose which map features to load.'],
-    ['preview','Preview',Eye,'Review and adjust your map.'],
-    ['export','Export',ArrowDownToLine,'Choose a file type and download.']
+    ['area','Area','Choose the place and frame to map.'],
+    ['format','Format','Choose a 2D map or a 3D print.'],
+    ['layers','Layers','Choose which map features to load.'],
+    ['preview','Preview','Review and adjust your map.'],
+    ['export','Export','Choose a file type and download.']
   ];
   const shapes=[
     ['rect','Rectangle',RectangleHorizontal],['sq','Square',Square],['circle','Circle',Circle],
@@ -78,18 +93,28 @@
 
 
 <header class="top-header">
-  <a class="top-brand" href={base + '/'} aria-label="Topomapper home">
-    <img class="studio-wordmark" src={base+'/wordmark.svg'} alt="" width="417" height="96" />
-  </a>
-  <a class="studio-help" title={`Topomapper ${version} user guide`} href="https://github.com/zrnnn/topomapper#readme" target="_blank" rel="noopener noreferrer">
-    <BookOpen size={17} aria-hidden="true" /><span>User guide</span>
+  <div class="studio-identity">
+    <a class="top-brand" href={base + '/'} aria-label="Topomapper home">
+      <img class="studio-wordmark" src={base+'/wordmark.svg'} width="417" height="96" alt="" />
+    </a>
+    <a class="brand-terms" href={base + '/terms.txt'} target="_blank" rel="noopener noreferrer">Noncommercial use</a>
+  </div>
+  <a class="studio-help" href={base + '/guide/'} aria-haspopup="dialog" on:click={openGuide}>
+    <BookOpen size={19} aria-hidden="true" /><span>User guide</span>
   </a>
 </header>
 
+<dialog class="guide-dialog" bind:this={guideDialog} aria-labelledby="guide-title" on:close={()=>guideUrl=''}>
+  <header><strong id="guide-title"><BookOpen size={19} aria-hidden="true" /> User guide</strong>
+    <button type="button" on:click={()=>guideDialog.close()}><X size={16} aria-hidden="true" /> Back to map</button>
+  </header>
+  {#if guideUrl}<iframe src={guideUrl} on:load={bindGuideKeyboard} title="Illustrated Topomapper guide and frequently asked questions"></iframe>{/if}
+</dialog>
+
 <nav class="studio-steps" aria-label="Map workflow">
-  {#each steps as [key,label,Icon,help],i}
+  {#each steps as [key,label,help],i}
     <button type="button" data-workspace-step={key} aria-label={label} data-tooltip={label+' · '+help} aria-current={i===0?'step':undefined} disabled={i>0}>
-      <svelte:component this={Icon} size={27.5} strokeWidth={1.8} aria-hidden="true" />
+      <svg width="34" height="34" viewBox="0 0 28 28" aria-hidden="true" focusable="false"><use href={base+'/illustrations/workflow.svg#'+key}/></svg>
       <span class="workflow-number" aria-hidden="true">{i+1}</span>
     </button>
   {/each}
@@ -100,20 +125,20 @@
     <section id="selectionInputs" aria-labelledby="areaHeading">
       <div class="step-intro">
         <h1 id="areaHeading" tabindex="-1">Choose an area</h1>
-        <p>Search for a place or move the map. The outline shows what will be included.</p>
+        <p>Search for a place or try an example. Drag and zoom until the bright frame holds the ground you want to make.</p>
         <p class="use-notice">For noncommercial projects. <a href={base + '/terms.txt'} target="_blank" rel="noopener noreferrer">Use terms</a></p>
       </div>
       <div class="group">
         <label class="ui-label" for="searchInp">Location</label>
         <div class="search-container">
-          <input type="text" id="searchInp" placeholder="City, region, or landmark" autocomplete="off">
-          <button id="searchButton" class="btn-secondary" type="button" aria-label="Search" data-tooltip="Find the place on the map."><Search size={18} aria-hidden="true" /></button>
-          <div id="suggestionBox" class="suggestions"></div>
+          <input type="text" id="searchInp" placeholder="City, region, or landmark" autocomplete="off" aria-describedby="searchStatus" disabled>
+          <button id="searchButton" class="btn-secondary" type="button" aria-label="Search" aria-controls="suggestionBox" aria-expanded="false" data-tooltip="Find the place on the map." disabled><Search size={18} aria-hidden="true" /></button>
+          <div id="suggestionBox" class="suggestions" role="group" aria-label="Matching places"></div>
         </div>
         <div id="searchStatus" class="status-text" role="status"></div>
       </div>
 
-      <details class="accordion" id="advancedControls">
+      <details class="accordion" id="advancedControls" open>
         <summary>Shape and size</summary>
         <div class="accordion-body">
           <div class="group">
@@ -174,20 +199,20 @@
 
     <section id="purposeDialog" class="area-setup" hidden aria-label="Set up your map">
       <div id="formatChoice">
-        <div class="step-intro"><h1 id="formatHeading" tabindex="-1">Choose a format</h1><p>What would you like to make?</p></div>
+        <div class="step-intro"><h1 id="formatHeading" tabindex="-1">Choose a format</h1><p>Choose flat artwork for paper, pen or laser, or a solid relief model for a 3D printer.</p></div>
         <div class="purpose-grid">
           <button id="choose2d" type="button" class="purpose-card" aria-pressed="true">
-            <span class="purpose-icon paper" aria-hidden="true"><MapIcon size={22} strokeWidth={1.7} /></span>
-            <strong>2D map</strong><span>Artwork, paper prints or laser cutting</span><small>SVG · PNG · DXF</small>
+            <img class="format-sample" src={sydneyMap} width="440" height="284" loading="lazy" alt="" />
+            <strong>2D map</strong><span>Print a high-resolution map on paper, or use editable lines for a laser cutter or pen plotter.</span><small>SVG · DXF · PNG</small>
           </button>
           <button id="choose3d" type="button" class="purpose-card" aria-pressed="false">
-            <span class="purpose-icon relief" aria-hidden="true"><Box size={22} strokeWidth={1.7} /></span>
-            <strong>3D print</strong><span>Terrain relief or an architectural model</span><small>3MF · STL · OBJ</small>
+            <img class="format-sample" src={k2Model} width="440" height="284" loading="lazy" alt="" />
+            <strong>3D print</strong><span>Build a relief with hills, buildings and water. Download colored parts for your slicer or a single solid mesh.</span><small>3MF · STL · OBJ</small>
           </button>
         </div>
       </div>
       <div id="layerChoice" hidden>
-        <div class="step-intro"><h1 id="layersHeading" tabindex="-1">Choose your layers</h1><p>Turn on the features you want in the finished map.</p></div>
+        <div class="step-intro"><h1 id="layersHeading" tabindex="-1">Choose your layers</h1><p>Choose the features to gather. Start with terrain for a mountain or add roads and buildings for a city. Then load your preview.</p></div>
         <div class="load-layer-list">
           {#each LAYER_CHOICES as [key,label,description]}
             <label class="load-layer-row" for={'load-'+key}><span><strong>{label}</strong><small>{description}</small></span><input id={'load-'+key} data-load-layer={key} type="checkbox" role="switch" checked /></label>
@@ -229,12 +254,11 @@
 
 
 
-<dialog class="workspace-activity" aria-labelledby="activityTitle" aria-describedby="activityDetail">
-  <span class="workspace-spinner" aria-hidden="true"></span>
+<dialog class="workspace-activity" aria-labelledby="activityTitle">
+  <WorldBuilding />
   <h2 id="activityTitle" data-activity-title role="status">Loading map</h2>
   <p data-activity-value></p>
   <progress max="100" aria-label="Current operation progress"></progress>
-  <p id="activityDetail" data-activity-detail></p>
   <div class="activity-actions">
     <button id="cancelLoading" data-activity-cancel class="btn-secondary" type="button">Cancel</button>
     <button id="cancelPreviewLoad" data-activity-use-loaded class="btn-secondary" type="button" hidden>Use loaded layers &amp; open Export</button>
@@ -252,7 +276,7 @@
       <div class="inspector-scroll">
       <div class="step-intro preview-intro">
         <h2 id="previewHeading" tabindex="-1">Refine your map</h2>
-        <p id="previewIntro">Choose a style and check the details.</p>
+        <p id="previewIntro">Choose a style, then check the details at your intended print size.</p>
       </div>
       <div id="previewGenerationError" class="error-report" hidden role="alert">
         <strong id="previewGenerationErrorTitle"></strong>
@@ -271,6 +295,8 @@
           <button id="prepareExportModel" class="btn-main">Prepare &amp; download 3MF</button>
           <button id="exportModel" class="btn-main" hidden disabled>Download 3MF</button>
           <a id="modelFileLink" hidden download>Download again</a>
+          <p id="bambuOpenHelp" class="control-help" hidden>In Bambu Studio, choose <strong>File → Open Project</strong> and select <strong id="bambuFileName"></strong> from your downloads.</p>
+          <p class="control-help"><a href={base + '/guide/#bambu'} aria-haspopup="dialog" on:click={openGuide}>How to print this map in Bambu Studio</a></p>
         </section>
         <div class="mode-2d">
           <section class="inspector-section" aria-labelledby="vectorFilesHeading">
@@ -666,9 +692,9 @@
             </details>
           </section>
           <details class="model-advanced"><summary>Advanced model settings</summary>
-            <div class="model-scale-control"><label class="ui-label" for="model-base">Base thickness</label><output id="model-base-value" for="model-base">2 mm</output><input id="model-base" type="range" min="1" max="10" step="0.5" value="2" data-unit=" mm"></div>
+            <div class="model-scale-control"><label class="ui-label" for="model-base" title="Measured from the print bed to the lowest visible terrain or water surface.">Base thickness</label><output id="model-base-value" for="model-base">2 mm</output><input id="model-base" type="range" min="1" max="10" step="0.5" value="2" data-unit=" mm"></div>
             <label class="ui-label" for="model-fallbackHeight">Typical building height (metres)</label><input id="model-fallbackHeight" type="number" min="1" max="100" value="9" aria-describedby="estimated-height-help">
-            <p id="estimated-height-help" class="control-help">When height data is missing, estimates range from 50% to 150% of this value. City maps use a minimum printable height.</p>
+            <p id="estimated-height-help" class="control-help">Estimates use each footprint, building type and nearby mapped heights. Adjust their spread under Layer adjustments → Buildings.</p>
             <label class="ui-label" for="model-minBuildingArea">Minimum building footprint (mm²)</label><input id="model-minBuildingArea" type="number" min="0" max="20" step="0.01" value="0.16">
           </details>
           <div class="model-actions">

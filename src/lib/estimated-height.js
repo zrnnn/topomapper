@@ -1,4 +1,5 @@
 import {footprintArea} from './buildings.js';
+import {ringBounds} from './geometry.js';
 
 // Floor counts, tile heights and heights aggregated from known roofs are
 // evidence too, even when a provider labels them as estimates.
@@ -19,24 +20,67 @@ function stableNoise(key){
 const lowRise=new Set(['shed','garage','garages','carport','barn','warehouse','industrial','retail']);
 const multiStorey=new Set(['apartments','office','hotel','dormitory']);
 
-export function buildingRiseMm(building,metresPerMm,fallback,minimum){
-  if(hasHeightEvidence(building.height))return Math.max(minimum,building.height.metres/metresPerMm);
+// Keep a median per 120 m cell. Each estimate visits at most 25 cells, even
+// when the source includes tens of thousands of measured city footprints.
+export function neighborhoodHeights(buildings,metresPerMm){
+  const pitch=120/metresPerMm,cells=new Map();
+  for(const record of buildings){
+    if(!hasHeightEvidence(record.height)||record.landmark||record.landmarkModel||record.part||
+        record.members||record.height.source==='block')continue;
+    for(const [outer] of record.polygons){
+      const {minX,maxX,minY,maxY}=ringBounds(outer);
+      const x=(minX+maxX)/2,y=(minY+maxY)/2;
+      const key=Math.floor(x/pitch)+','+Math.floor(y/pitch);
+      if(!cells.has(key))cells.set(key,{heights:[],x:0,y:0});
+      const cell=cells.get(key);
+      cell.heights.push(record.height.metres);cell.x+=x;cell.y+=y;
+    }
+  }
+  if(!cells.size)return;
+  for(const cell of cells.values()){
+    const sorted=cell.heights.sort((a,b)=>a-b),n=sorted.length;
+    cell.logHeight=Math.log2((sorted[(n-1)>>1]+sorted[n>>1])/2);
+    cell.x/=n;cell.y/=n;cell.support=Math.min(n,6);
+    delete cell.heights;
+  }
+  return (x,y,typical)=>{
+    const col=Math.floor(x/pitch),row=Math.floor(y/pitch);
+    let sum=0,support=0;
+    for(let j=row-2;j<=row+2;j++)for(let i=col-2;i<=col+2;i++){
+      const cell=cells.get(i+','+j);
+      if(!cell)continue;
+      const weight=cell.support*Math.max(0,1-Math.hypot(cell.x-x,cell.y-y)/(2*pitch));
+      sum+=cell.logHeight*weight;support+=weight;
+    }
+    if(!support)return 0;
+    const bias=Math.max(-1,Math.min(1,sum/support-Math.log2(typical)));
+    return bias*Math.min(1,support/4);
+  };
+}
 
-  const area=building.footprint??building.polygons.reduce((sum,polygon)=>sum+footprintArea(polygon),0);
+export function buildingRiseMm(building,metresPerMm,fallback,minimum,{cityScale=false,variation=100,nearby,polygon}={}){
+  if(hasHeightEvidence(building.height)){
+    const rise=building.height.metres/metresPerMm;
+    return cityScale?Math.max(rise,minimum+rise/2):Math.max(minimum,rise);
+  }
+
+  // At overview scale the shortest estimate must still print above a road.
+  // Reserve equal headroom on either side of the typical printable roof.
+  const typical=Math.max(fallback/metresPerMm,2*minimum);
+  if(!variation)return typical;
+  const area=polygon?footprintArea(polygon):building.footprint??building.polygons.reduce((sum,p)=>sum+footprintArea(p),0);
   const areaM2=area*metresPerMm**2/Math.max(1,building.members??1);
-  // A survey block represents a neighborhood. Comparing its combined
-  // area to a single house would make virtually every city block tall.
   const neighborhood=building.detailSource==='census'||building.detailSource==='urban';
-  const referenceArea=neighborhood?10000:150;
-  const size=Math.tanh(Math.log2(Math.max(1,areaM2)/referenceArea)/3);
-  const [x,y]=building.polygons[0]?.[0]?.[0]??[0,0];
-  const key=String(building.osmRef??building.id??`${Math.round(x*metresPerMm*10)}/${Math.round(y*metresPerMm*10)}`);
+  const size=Math.tanh(Math.log2(Math.max(1,areaM2)/(neighborhood?10000:150))/3);
   const use=lowRise.has(building.buildingUse)?-1:multiStorey.has(building.buildingUse)?1:0;
-  const factor=Math.max(.5,Math.min(1.5,1+.32*stableNoise(key)+.18*size+.1*use));
-
-  // Once the print floor dominates, distribute the heights in the remaining
-  // printable range. Clamping after variation would flatten most city roofs.
-  const nominal=Math.max(minimum,fallback/metresPerMm);
-  const low=Math.max(minimum,.5*nominal);
-  return low+(factor-.5)*(1.5*nominal-low);
+  const {minX,maxX,minY,maxY}=ringBounds((polygon??building.polygons[0])[0]);
+  const x=(minX+maxX)/2,y=(minY+maxY)/2;
+  const location=Math.round(x*metresPerMm*10)+'/'+Math.round(y*metresPerMm*10);
+  const id=building.osmRef??building.id;
+  const seed=polygon?location:(id??location);
+  const noise=stableNoise(String(seed));
+  const bias=.30*size+.20*use+.45*(nearby?.(x,y,fallback)??0);
+  // Shift the middle of the distribution without clipping whole groups of
+  // roofs to the same minimum or maximum. The factor stays within 50–150%.
+  return typical*(1+.5*(variation/100)*(noise+(1-Math.abs(noise))*bias));
 }

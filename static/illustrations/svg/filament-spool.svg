@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>PLA filament spool</title>
+  <desc>A muted sage spool with the filament curling away.</desc>
+  <g fill="none" stroke="#554738" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="64" cy="102" rx="37" ry="7" fill="#9b795a" stroke="none" opacity=".18"/><path d="M30 46c1-13 14-22 33-22 17-1 32 10 32 22v31c0 12-15 22-32 22-19 0-33-10-33-22Z" fill="#fae8c2"/><path d="M31 50c15 17 46 16 63 0v23c-13 16-47 17-63 1Z" fill="#93a781"/><g transform="translate(0 0)"><path d="M31 54c15 16 46 16 63 0" fill="none" stroke="#647c63" stroke-width="1.1"/><path d="M31 59c15 16 46 16 63 0" fill="none" stroke="#647c63" stroke-width="1.1"/><path d="M31 64c15 16 46 16 63 0" fill="none" stroke="#647c63" stroke-width="1.1"/><path d="M31 69c15 16 46 16 63 0" fill="none" stroke="#647c63" stroke-width="1.1"/></g><ellipse cx="63" cy="45" rx="33" ry="20" fill="#fae8c2" stroke="#554738" /><ellipse cx="63" cy="45" rx="10" ry="6" fill="#a98669" stroke="#554738" /><path d="M93 70q13 4 13 12 0 8-11 11l-9 2" fill="none" stroke="#6f866c" stroke-width="2"/><path d="M36 43q4-8 13-10" fill="none" stroke="#fff9ed" stroke-width="2"/>
+  </g>
+</svg>

@@ -23,6 +23,35 @@ export function unpackPrintableMeshes(model){
   });
 }
 
+// A colored fused mesh already has the visible exterior. Without face colors
+// the renderer uses the named parts, so it only needs those meshes.
+export function displayMeshSource(mesh,parts){
+  return mesh?.colors?.length||!parts?.length?{mesh}:{parts};
+}
+
+export function meshRows(mesh,kind){
+  const packed=kind==='vertices'?mesh.vertices:mesh.triangles;
+  const rows=kind==='vertices'?mesh.v:mesh.t;
+  return packed?{
+    length:packed.length/3,
+    at:(row,col)=>packed[3*row+col]
+  }:{
+    length:rows.length,
+    at:(row,col)=>rows[row][col]
+  };
+}
+
+// Yield bounded strings so the 3MF writer can compress each one immediately.
+export function* meshTextBatches(rows,write){
+  const {at,length}=rows;
+  const batchSize=4096;
+  for(let start=0;start<length;start+=batchSize){
+    const batch=[];
+    for(let i=start;i<Math.min(start+batchSize,length);i++)batch.push(write(at(i,0),at(i,1),at(i,2)));
+    yield batch.join('');
+  }
+}
+
 function convertMeshes({mesh,parts,...model},convert){
   // Terrain-only models use the same mesh for the assembly and its one part.
   const fused=mesh&&convert(mesh);

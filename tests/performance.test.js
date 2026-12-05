@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import init from 'manifold-3d';
-import {readBounded,mapFailure} from '../src/lib/data-budget.js';
+import {readBounded,mapFailure,MiB} from '../src/lib/data-budget.js';
 import {vectorTilePlan} from '../src/lib/city-tiles.js';
 import {loadMapLayers} from '../src/lib/map-pipeline.js';
 import {emptyMapData} from '../src/lib/map-parser.js';
@@ -137,9 +137,13 @@ test('Automatic native tiles provide every selected layer without a separate bui
 test('A sub-city frame that exceeds 16 native tiles still gets its geographic layers from overview tiles',async()=>{
   const frame={...state,renderBbox:{sw:{lat:47,lng:11},ne:{lat:47.002,lng:11.42}}};
   assert.ok(vectorTilePlan(frame.renderBbox,{maxZoom:14,native:true}).z<14);
+  const updates=[];
   const result=await loadMapLayers(frame,{
+    progress:update=>updates.push(update),
     cityLoader:async(_state,options)=>{
       assert.equal(options.neighborhood,false);
+      options.onTileProgress({done:2,total:4,batchDone:2,batchTotal:4,batchElapsedMs:6000});
+      options.progress('2 of 4 overview tiles loaded');
       return {data:emptyMapData(),tiles:2,source:'tile fixture'};
     },
     request:async()=>{assert.fail('This selection needs no Overpass requests');}
@@ -147,6 +151,10 @@ test('A sub-city frame that exceeds 16 native tiles still gets its geographic la
   assert.deepEqual(result.status.completed,['areas','rivers','roads']);
   assert.equal(result.status.error,null);
   assert.equal(result.status.source,'tile fixture');
+  const halfway=updates.find(update=>update.detail==='2 of 4 overview tiles loaded');
+  assert.ok(halfway.fraction>.3&&halfway.fraction<.5,'One batch makes progress on every layer it supplies');
+  assert.equal(halfway.etaSeconds,6);
+  assert.equal(updates.at(-1).title,'Finalizing map layers');
 });
 
 test('An oversized native batch keeps base overlays and requests only the remaining detail from Overpass',async()=>{
@@ -175,6 +183,33 @@ test('Tile outage followed by complete Overpass recovery clears the missing-laye
   assert.equal(result.status.error,null);
   assert.equal(result.status.source,'OpenStreetMap / Overpass');
   assert.deepEqual(result.status.completed,['water','green','labels','rivers','roads']);
+});
+
+test('A city overview tries one bounded request before subdividing only a size-limited response',async()=>{
+  const frame={...state,cityOverview:true,renderBbox:{sw:{lat:52.34,lng:13.09},ne:{lat:52.68,lng:13.76}},
+    loadLayers:{water:true,green:false,labels:false,rivers:false,roads:false,buildings:false}};
+  const cases=[
+    ['healthy',null,1],['oversized',Object.assign(new Error('Response too large'),{code:'size'}),5],
+    ['gateway',new Error('HTTP 503'),1]
+  ];
+  for(const [name,error,count] of cases){
+    const queries=[];
+    const result=await loadMapLayers(frame,{
+      endpoints:[`https://${name}-overview.fixture`],
+      cityLoader:async()=>{throw Error('Tile metadata unavailable');},
+      request:async(query,{maxBytes})=>{
+        assert.match(query,/\[timeout:15\]/);
+        assert.equal(maxBytes,2*1024*1024);
+        queries.push(query);
+        if(queries.length===1&&error)throw error;
+        return {elements:[]};
+      }
+    });
+    assert.equal(queries.length,count,name);
+    assert.equal(new Set(queries).size,count,name);
+    if(name==='gateway')assert.match(result.status.error,/503/);
+    else assert.deepEqual(result.status.completed,['water']);
+  }
 });
 
 test('Timeout and gateway failures on water keep green geometry and place names; retry fetches only water',async()=>{
@@ -214,7 +249,7 @@ test('A dense neighborhood splits immediately after an oversized response withou
   assert.equal(new Set(queries).size,5);assert.equal(queries.length,5);
 });
 
-test('An exhausted vector download budget leaves the direct building allowance available',async()=>{
+test('Filling the core vector budget leaves both footprint tiles and original buildings available',async()=>{
   const calls=[];
   const result=await loadMapLayers({...state,cityOverview:true,includeBuildings:true},{
     cityLoader:async(_s,{budget})=>{
@@ -222,9 +257,86 @@ test('An exhausted vector download budget leaves the direct building allowance a
       return {data:emptyMapData(),tiles:2,source:'cached overview'};
     },request:async q=>{calls.push(q);return {elements:[]};}
   });
-  assert.deepEqual(result.status.completed,['areas','rivers','roads']);
-  assert.match(result.status.error,/buildings:.*budget/);assert.equal(calls.length,1);
+  assert.deepEqual(result.status.completed,['areas','rivers','roads','buildings']);
+  assert.equal(result.status.error,null);assert.equal(calls.length,1);
   assert.match(calls[0],/wikidata/);
+});
+
+test('Dense building surveys leave enough allowance for original footprints and focused references',async()=>{
+  const frame={...state,outputMode:'3d',cityOverview:true,
+    renderBbox:{sw:{lat:52.39,lng:13.12},ne:{lat:52.64,lng:13.70}},
+    loadLayers:{buildings:true,roads:false,water:false,green:false,rivers:false,labels:false}};
+  const roof=(id,x,source)=>({id,detailSource:source,footprint:4,
+    polygons:[[[[x,20],[x+2,20],[x+2,22],[x,22],[x,20]]]]});
+  const districtBuilding={id:1,type:'way',tags:{building:'yes',height:'24'},
+    geometry:[[52.51,13.43],[52.51,13.436],[52.514,13.436],[52.514,13.43],[52.51,13.43]].map(([lat,lon])=>({lat,lon}))};
+  for(const initialCity of [true,false]){
+    const footprint=roof('way/2',70,'osm');
+    let directBytes=0,inventoryBytes=0,verified=false;
+    const result=await loadMapLayers(frame,{initialCity,buildingInventory:true,
+      endpoints:[`https://${initialCity?'first-map':'continued-map'}.fixture`],
+      deadline:Date.now()+65000,
+      cityLoader:async()=>({data:{...emptyMapData(),buildings:[roof('vector-roof',30,'vector')]},tiles:1,source:'Vector fixture'}),
+      request:async(query,{budget})=>{
+        if(query==='focused reference'){
+          verified=true;assert.ok(budget.maxBytes>=MiB);
+          budget.bytes+=MiB;
+          return {elements:[]};
+        }
+        if(query.startsWith('[out:csv')){
+          const bytes=Math.min(MiB,budget.maxBytes-budget.bytes);
+          inventoryBytes+=bytes;budget.bytes+=bytes;
+          return {cells:[],observed:0};
+        }
+        if(query.includes('->.highrises'))return {elements:[]};
+        // District responses arrive quickly and can use everything allocated
+        // to them before the vector tiles expose focused building references.
+        const bytes=budget.maxBytes-budget.bytes;
+        directBytes+=bytes;budget.bytes+=bytes;
+        return {elements:[districtBuilding]};
+      },
+      exactBuildingLoader:async(_state,_buildings,{lookup})=>{
+        await lookup('focused reference',undefined,()=>{},{});
+        return {footprints:[footprint]};
+      }
+    });
+    assert.equal(verified,true);
+    assert.ok(inventoryBytes>0);
+    assert.ok(directBytes>=6*MiB);
+    assert.ok(result.status.buildingInventory.done.length>0);
+    assert.ok(result.data.buildings.some(b=>b.id==='vector-roof'));
+    assert.ok(result.data.buildings.some(b=>b.id==='way/1'&&b.height.metres===24));
+    assert.ok(result.data.buildings.some(b=>b.id===footprint.id));
+    assert.ok(result.status.bytes<=(initialCity?12:48)*MiB);
+  }
+});
+
+test('A city survey resumes unfinished sections using allowance left after reference checks',async()=>{
+  const frame={...state,outputMode:'3d',cityOverview:true,
+    renderBbox:{sw:{lat:52.39,lng:13.12},ne:{lat:52.64,lng:13.70}},
+    loadLayers:{buildings:true,roads:false,water:false,green:false,rivers:false,labels:false}};
+  const roof={id:'vector',detailSource:'vector',footprint:4,polygons:[[[[30,20],[32,20],[32,22],[30,22],[30,20]]]]};
+  const completed=new Set();
+  let verified=false,borrowed=false;
+  const result=await loadMapLayers(frame,{initialCity:true,buildingInventory:true,
+    endpoints:['https://spare-survey.fixture'],deadline:Date.now()+65000,
+    cityLoader:async()=>({data:{...emptyMapData(),buildings:[roof]},source:'Vector fixture'}),
+    exactBuildingLoader:async()=>{verified=true;return {footprints:[]};},
+    request:async(query,{budget})=>{
+      if(!query.startsWith('[out:csv'))return {elements:[]};
+      assert.equal(completed.has(query),false);
+      if(completed.size>=3){assert.equal(verified,true);borrowed=true;}
+      budget.bytes+=MiB;
+      completed.add(query);
+      return {cells:[],observed:0};
+    }
+  });
+  assert.equal(borrowed,true);
+  assert.equal(result.status.buildingInventory.done.length,completed.size);
+  assert.equal(result.status.buildingInventory.pending.length,0);
+  assert.equal(result.status.bytes,completed.size*MiB);
+  assert.ok(result.status.bytes<=12*MiB);
+  assert.ok(result.data.buildings.some(b=>b.id===roof.id));
 });
 
 test('A full tile allowance leaves room to load selected streets directly',async()=>{
@@ -385,6 +497,25 @@ test('Reading a nearly expired disk tile does not give it another day in memory'
     assert.deepEqual(await cachedBytes('expiry-fixture'),new Uint8Array([5]));
     clock.mock.mockImplementation(()=>saved+ttl+1);
     assert.equal(await cachedBytes('expiry-fixture'),null);
+  }finally{
+    if(originalCaches===undefined)delete globalThis.caches;else globalThis.caches=originalCaches;
+    if(originalLocation===undefined)delete globalThis.location;else globalThis.location=originalLocation;
+  }
+});
+
+test('A damaged cache entry with an impossible timestamp, size or truncated body cannot become a warm hit',async()=>{
+  const {cachedBytes}=await import('../src/lib/data-cache.js');
+  const now=Date.now(),originalCaches=globalThis.caches,originalLocation=globalThis.location;
+  try{
+    globalThis.location={origin:'https://cache.fixture'};
+    for(const [suffix,stamp,length,payload] of [
+      ['future',now+86400000,1,[3]],['bad-length',now,-1,[3]],
+      ['oversized',now,9000000,[3]],['truncated',now,2,[3]],['overrun',now,1,[3,4]]
+    ]){
+      globalThis.caches={open:async()=>({match:async()=>new Response(new Uint8Array(payload),
+        {headers:{'x-saved-at':String(stamp),'x-bytes':String(length)}})})};
+      assert.equal(await cachedBytes('invalid-cache-'+suffix),null);
+    }
   }finally{
     if(originalCaches===undefined)delete globalThis.caches;else globalThis.caches=originalCaches;
     if(originalLocation===undefined)delete globalThis.location;else globalThis.location=originalLocation;

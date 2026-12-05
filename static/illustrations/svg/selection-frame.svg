@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Area selection</title>
+  <desc>A dashed crop frame with four corner handles.</desc>
+  <g fill="none" stroke="#554738" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="64" cy="101" rx="36" ry="7" fill="#9b795a" stroke="none" opacity=".18"/><path d="M16 66 63 39l50 23-49 29Z" fill="#dfe1c4"/><path d="M39 59q8-9 22-7 7 2 9 8t16 5m-29 13q-4-5-10-5m1-8q9-7 16 1l8 5" fill="none" stroke="#6f866c" stroke-width="1.3"/><path d="M24 63 63 43l40 19-40 23Z" fill="none" stroke="#755e48" stroke-width="1.3" stroke-dasharray="2 4"/><path d="M21 60h6v6h-6Z" fill="#fae8c2" stroke="#554738" stroke-width="1.2"/><path d="M60 40h6v6h-6Z" fill="#fae8c2" stroke="#554738" stroke-width="1.2"/><path d="M100 59h6v6h-6Z" fill="#fae8c2" stroke="#554738" stroke-width="1.2"/><path d="M60 82h6v6h-6Z" fill="#fae8c2" stroke="#554738" stroke-width="1.2"/><path d="M105 42h8m-4 -4v8" fill="none" stroke="#b58466" stroke-width="1.45"/>
+  </g>
+</svg>

@@ -1,13 +1,14 @@
-import {ULTRA_MESH_RESOLUTION} from './mesh.js';
 import {maxModelWidth} from './area-plan.js';
-import {defaultModel,modelColor,MODEL_PRESETS,MODEL_LAYERS,MODEL_SCALES} from './model.js';
+import {defaultModel,modelColor,MODEL_PRESETS,MODEL_LAYERS,MODEL_SCALES,ULTRA_MESH_RESOLUTION} from './model-settings.js';
 import {filterSelectedLayers,incompleteMapLayers} from './layer-selection.js';
 import {runWorker} from './worker-client.js';
 import {describeError} from './operation-status.js';
+import {displayMeshSource} from './mesh-transfer.js';
 
 export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},onZoom=()=>{}}) {
   const $=id=>document.getElementById(id);
   let settings=defaultModel(),model=null,job=null,preview=null,disposed=false,revision=0,previewTimer=null,previewRevision=-1,prepared=null;
+  let quickReady;
   let buildingsAvailable=true,availableLayers=null;
   const numeric=['width','resolution','base','fallbackHeight','minBuildingArea',...Object.keys(MODEL_SCALES)];
   const layers=Object.keys(MODEL_LAYERS);
@@ -52,6 +53,7 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
     if(downloadLink.hasAttribute('href'))URL.revokeObjectURL(downloadLink.href);
     downloadLink.removeAttribute('href');
     downloadLink.hidden=true;
+    $('bambuOpenHelp').hidden=true;
   }
   const formatHelp={
     '3mf':'Open the 3MF as a project in Bambu Studio or OrcaSlicer. Each map color has a Generic PLA slot. Choose your printer and match the slots to your spools before printing.',
@@ -74,60 +76,112 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
     prepare.textContent=kind==='loading'?title+'…':'Prepare & download '+formatSelect.value.toUpperCase();
     $('exportModel').hidden=!model;
     onStatus({state:kind,title,detail,percent,etaSeconds,printable:!!model,cancel:kind==='loading'?()=>job?.abort():null});$('modelFeedback').dataset.state=kind;$('modelTitle').textContent=title;$('modelStatus').textContent=summary||detail;$('modelMetricsPanel').hidden=!summary;$('modelMetrics').textContent=summary?detail:'';$('modelPercent').textContent=Number.isFinite(percent)?`${Math.round(percent)}%`:'';$('modelError').hidden=true;if(Number.isFinite(percent)){$('modelProgress').hidden=false;$('modelProgress').value=percent;}else{$('modelProgress').hidden=kind!=='loading';$('modelProgress').removeAttribute('value');}}
-  function invalidate(){clearDownload();clearTimeout(previewTimer);revision++;job?.abort();job=null;model=null;$('exportModel').disabled=true;setState('idle','Preview needs an update','Settings changed. Refresh the preview, then prepare the printable model for export.');$('retryModel').hidden=true;$('updateModel').disabled=false;$('prepareModel').disabled=false;}
+  function invalidate(keepQuickPreview=false){
+    clearDownload();clearTimeout(previewTimer);revision++;
+    job?.abort();job=null;model=null;
+    $('exportModel').disabled=true;
+    if(keepQuickPreview){
+      previewRevision=revision;
+      setState(...quickReady);
+    }else{
+      quickReady=null;
+      setState('idle','Preview needs an update','Settings changed. Refresh the preview, then prepare the printable model for export.');
+    }
+    $('retryModel').hidden=true;$('updateModel').disabled=false;$('prepareModel').disabled=false;
+  }
   layerColor.onchange=()=>{
     const layer=layerSelect.value,color=layerColor.value.toUpperCase();
     if(modelColor(settings,layer)===color)return;
     settings={...settings,colors:{...settings.colors,[layer]:color}};
-    invalidate();
-    scheduleQuick();
+    const updated=quickReady&&!job&&previewRevision===revision&&preview?.recolor(layers.indexOf(layer),color);
+    invalidate(updated);
+    if(!updated)scheduleQuick();
   };
   for(const key of [...numeric,...layers])$('model-'+key).addEventListener('change',()=>{settings[key]=layers.includes(key)?$('model-'+key).checked:Number($('model-'+key).value);settings.preset='custom';invalidate();sync();scheduleQuick();});
   for(const key of numeric)$('model-'+key).addEventListener('input',event=>{updateReadout(event.currentTarget);invalidate();});
   document.querySelectorAll('[data-model-preset]').forEach(el=>el.onclick=()=>{settings={...settings,...MODEL_SCALES,...MODEL_PRESETS[el.dataset.modelPreset],preset:el.dataset.modelPreset};invalidate();sync();scheduleQuick();});
   const scheduleQuick=()=>{clearTimeout(previewTimer);previewTimer=setTimeout(()=>{if(!disposed)void build(true);},350);};
   const status=(text,percent,quick,title,etaSeconds)=>setState('loading',title||(quick?'Updating quick preview':'Preparing printable model'),text,percent,etaSeconds);
-  async function displayModel(next,generation){
+  async function displayModel(next,generation,activeSignal=job?.signal??signal){
     if(!preview){
       const {createModelPreview}=await import('./preview3d.js');
+      activeSignal?.throwIfAborted();
       if(disposed || generation!==revision)return;
       preview=createModelPreview($('preview3d'),onZoom);
     }
-    preview.set(next);
+    if(!next.display&&next.mesh){
+      const {mesh,parts}=next;
+      const display=await runWorker('model-display',displayMeshSource(mesh,parts),{signal:activeSignal});
+      if(disposed||generation!==revision)return;
+      preview.set({display});
+    }else preview.set(next);
     previewRevision=generation;
   }
-  function open(deadline){
+  function open(deadline,operation){
     if(previewRevision===revision || job)return;
-    if(!model){void build(true,deadline);return;}
+    if(!model)return build(true,deadline,true,operation);
     const generation=revision;
     void displayModel(model,generation).catch(()=>{
       if(!disposed && generation===revision)setState('warning','Printable model ready','The 3D view could not be drawn. Your printable file is ready in Export.');
     });
   }
-  async function build(quick=false,deadline=Date.now()+180000,display=true) {
+  async function build(quick=false,deadline=Date.now()+180000,display=true,{signal,onProgress}={}) {
     invalidate();const generation=revision,controller=new AbortController();job=controller;
-    $('updateModel').disabled=true;$('prepareModel').disabled=true;$('retryModel').hidden=true;status(quick?'Drawing terrain and selected layers…':'Preparing the solid-modeling engine…',2,quick);
+    const active=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
+    let percent=2;
+    const report=(detail,value,title,etaSeconds)=>{
+      if(Number.isFinite(value))percent=Math.max(percent,Math.min(99,value));
+      status(detail,percent,quick,title,etaSeconds);
+      onProgress?.(percent,detail);
+    };
+    $('updateModel').disabled=true;$('prepareModel').disabled=true;$('retryModel').hidden=true;report(quick?'Drawing terrain and selected layers…':'Preparing the solid-modeling engine…',2);
     try {
       for(const key of numeric)settings[key]=Number($('model-'+key).value);
       const incomplete=incompleteMapLayers(state.osmStatus,settings);
-      const cacheKey=JSON.stringify([state.terrainVersion,state.osmDataVersion,settings]);
-      const workerState={wMm:state.wMm,hMm:state.hMm,shape:state.shape,terrainData:state.terrainData,
-        renderBbox:state.renderBbox,mapSource:state.osmStatus.source,
-        // Building groups need the mapped corridors even when their colored
-        // layers are hidden. The model still emits only the selected layers.
-        osmData:filterSelectedLayers(state.osmData||{}, {loadLayers:settings.buildings?{buildings:true,labels:false}:{...settings,labels:false}})};
-      const next=!quick&&prepared?.key===cacheKey?prepared.model:await runWorker(quick?'model-preview':'model',
-        {state:workerState,settings,display},{signal:controller.signal,timeoutMs:Math.max(1,deadline-Date.now()),progress:p=>status(p.detail,p.percent,quick,p.title,p.etaSeconds)});
+      const geometryRevision=[state.terrainVersion,state.osmDataVersion,state.wMm,state.hMm,state.shape];
+      const {colors,preset,format,...geometrySettings}=settings;
+      const cacheKey=JSON.stringify([geometryRevision,geometrySettings]);
+      const cached=!quick&&prepared?.key===cacheKey;
+      let next;
+      if(cached){
+        next=prepared.model;
+        if(next.parts.some(part=>part.color!==modelColor(settings,part.layer))){
+          // Reuse the closed geometry. The display and 3MF material palette
+          // depend on color, while STL and OBJ depend only on the fused mesh.
+          next={...next,mesh:{...next.mesh,colors:undefined},display:undefined,settings:{...settings},
+            parts:next.parts.map(part=>({...part,color:modelColor(settings,part.layer)}))};
+        }
+      }else{
+        const workerState={wMm:state.wMm,hMm:state.hMm,shape:state.shape,terrainData:state.terrainData,
+          renderBbox:state.renderBbox,mapSource:state.osmStatus.source,
+          // Building groups need the mapped corridors even when their colored
+          // layers are hidden. The model still emits only the selected layers.
+          osmData:filterSelectedLayers(state.osmData||{}, {loadLayers:settings.buildings?{buildings:true,labels:false}:{...settings,labels:false}})};
+        next=await runWorker(quick?'model-preview':'model',
+          {state:workerState,settings,display,geometryRevision},{signal:active,timeoutMs:Math.max(1,deadline-Date.now()),
+            progress:p=>report(p.detail,p.percent,p.title,p.etaSeconds)});
+      }
+      active.throwIfAborted();
       if(disposed||generation!==revision)return;
       let displayNotice='';
       if(display){
-        try{await displayModel(next,generation);}
+        report('Drawing the 3D model on screen…',95);
+        try{await displayModel(next,generation,active);}
         catch{
           displayNotice=quick?'The 3D view could not be drawn. Open Export to prepare a printable file.':'The 3D view could not be drawn. The printable file is available in Export.';
         }
       }
+      active.throwIfAborted();
       if(disposed||generation!==revision)return;
-      if(!quick){model=next;prepared={key:cacheKey,model:next};}
+      if(!quick){
+        model=next;
+        if(!cached)prepared={key:cacheKey,model:next,files:new Map(),fileBytes:0};
+        else if(next!==prepared.model){
+          const files=new Map(prepared.files),fileBytes=prepared.fileBytes-(files.get('3mf')?.blob.size??0);
+          files.delete('3mf');
+          prepared={key:cacheKey,model:next,files,fileBytes};
+        }
+      }
       const missing=layers.slice(1).filter(key=>settings[key]&&!incomplete.includes(key)&&!next.counts[key]);
       const omitted=next.buildingStats?.omitted||0;
       const repaired=next.footprintIssues?.repaired||0;
@@ -148,13 +202,18 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
         next.precisionWarning?'Some seams are at the file format’s precision limit. Inspect the downloaded mesh in your slicer.':'',
         streetsNotice?`${streetsNotice} Increase street width in Layer adjustments or use a larger print size to include more.`:''
       ].filter(Boolean);
-      const reliefLabel=next.reliefHeight>0?`${next.meshSpacing.toFixed(2)} mm ${quick?'preview':'export'} grid spacing · ${settings.relief}% relief (${next.reliefHeight.toFixed(2)} mm elevation range)`:'flat base';
+      const reliefLabel=next.reliefHeight>=.005?`${next.meshSpacing.toFixed(2)} mm ${quick?'preview':'export'} grid spacing · ${settings.relief}% relief (${next.reliefHeight.toFixed(2)} mm elevation range)`:'flat base';
       const direct=next.directBuildings?` · ${next.directBuildings.toLocaleString()} direct OpenStreetMap ${next.directBuildings===1?'building':'buildings'}`:'';
-      setState(notices.length?'warning':'success',quick?(displayNotice?'3D view unavailable':'Quick preview ready'):notices.length?'Model ready with notices':'Printable model ready',`${next.width.toFixed(1)} × ${next.height.toFixed(1)} mm · ${reliefLabel} · ${next.triangles.toLocaleString()} triangles · ${quick?'display surfaces · open Export to download':'validated fused solid'}. ${Object.entries(next.counts).filter(([key])=>settings[key]).map(([key,n])=>`${n} ${key}`).join(' · ')}${direct}${notices.length?'. '+notices.join('. '):''}`,
-        null,null,displayNotice||`${next.width.toFixed(0)} × ${next.height.toFixed(0)} mm${settings.buildings?` · ${next.counts.buildings.toLocaleString()} buildings`:''}${next.landmarkCount?` · ${next.landmarkCount} landmark ${next.landmarkCount===1?'model':'models'}`:''}${geometryNotice?`. ${geometryNotice}`:''}${streetsNotice?`. ${streetsNotice}`:''}`);
+      const ready=[notices.length?'warning':'success',quick?(displayNotice?'3D view unavailable':'Quick preview ready'):notices.length?'Model ready with notices':'Printable model ready',`${next.width.toFixed(1)} × ${next.height.toFixed(1)} mm · ${settings.base} mm base · ${next.totalHeight.toFixed(2)} mm total height · ${reliefLabel} · ${next.triangles.toLocaleString()} triangles · ${quick?'display surfaces · open Export to download':'validated fused solid'}. ${Object.entries(next.counts).filter(([key])=>settings[key]).map(([key,n])=>`${n} ${key}`).join(' · ')}${direct}${notices.length?'. '+notices.join('. '):''}`,
+        null,null,displayNotice||`${next.width.toFixed(0)} × ${next.height.toFixed(0)} mm${settings.buildings?` · ${next.counts.buildings.toLocaleString()} buildings`:''}${next.landmarkCount?` · ${next.landmarkCount} landmark ${next.landmarkCount===1?'model':'models'}`:''}${geometryNotice?`. ${geometryNotice}`:''}${streetsNotice?`. ${streetsNotice}`:''}`];
+      if(quick&&!displayNotice)quickReady=ready;
+      setState(...ready);
       $('exportModel').disabled=quick;
-      return model;
-    } catch(error) {if(generation===revision){const report=describeError(error,'model');setState(report.kind==='cancelled'?'idle':'error',report.title,report.message);$('modelError').hidden=report.kind==='cancelled';$('modelErrorAction').textContent=report.action;$('modelErrorTechnical').textContent=report.technical;$('retryModel').hidden=report.kind==='cancelled';$('retryModel').onclick=()=>build(quick);}}
+      return quick?!displayNotice:model;
+    } catch(error) {
+      if(generation===revision){const report=describeError(error,'model');setState(report.kind==='cancelled'?'idle':'error',report.title,report.message);$('modelError').hidden=report.kind==='cancelled';$('modelErrorAction').textContent=report.action;$('modelErrorTechnical').textContent=report.technical;$('retryModel').hidden=report.kind==='cancelled';$('retryModel').onclick=()=>build(quick);}
+      if(quick)return false;
+    }
     finally {if(generation===revision){job=null;$('updateModel').disabled=false;$('prepareModel').disabled=false;if($('modelFeedback').dataset.state!=='loading')$('modelProgress').hidden=true;}}
   }
   $('updateModel').onclick=()=>build(true);
@@ -169,9 +228,21 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
   $('retryModel').onclick=()=>build(true);
   async function downloadModel(format){
     if(!model)return;
+    const current=prepared;
     await runExportFlow(format.toUpperCase(),async (onSave,exportSignal)=>{
-      const payload=format==='3mf'?{parts:model.parts,credits:model.credits}:{mesh:model.mesh,credits:model.credits,landmarkCount:model.landmarkCount};
-      const file=await runWorker('model-export',{model:payload,format},{signal:exportSignal});
+      const {mesh,parts,credits,landmarkCount}=current.model;
+      const payload=format==='3mf'?{parts,credits}:{mesh,credits,landmarkCount};
+      const hit=current.files.get(format);
+      const file=hit??await runWorker('model-export',{model:payload,format},{signal:exportSignal});
+      if(current.model!==model)throw new DOMException('Cancelled','AbortError');
+      if(!hit&&file.blob?.size){
+        const limit=32*1024*1024;
+        if(current.fileBytes+file.blob.size>limit){current.files.clear();current.fileBytes=0;}
+        if(file.blob.size<=limit){
+          current.files.set(format,file);
+          current.fileBytes+=file.blob.size;
+        }
+      }
       await onSave();
       if(!file.blob?.size)throw new Error('The export was empty. Please retry.');
       clearDownload();
@@ -179,6 +250,10 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
       downloadLink.download=file.name;
       downloadLink.textContent='Download '+format.toUpperCase()+' again';
       downloadLink.hidden=false;
+      if(format==='3mf'){
+        $('bambuFileName').textContent=file.name;
+        $('bambuOpenHelp').hidden=false;
+      }
       downloadLink.click();
       return file.warning;
     });

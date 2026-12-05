@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Cottage</title>
+  <desc>The terracotta-roofed cottage from the loading animation.</desc>
+  <g fill="none" stroke="#554738" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="62" cy="99" rx="36" ry="7" fill="#9b795a" stroke="none" opacity=".18"/><g stroke-width=".95"><g transform="translate(58 90) scale(2.1)"><path d="M-17-1-2-11 20-3 6 6Z" fill="#777d59" opacity=".22" stroke="none"/>
+        <path d="M-14-2v-15l11-12 11 19V5Z" fill="#f3d9aa"/>
+        <path d="M8 5-14-2v-15l11 4 11 3Z" fill="#fae8c2"/>
+        <path d="m8 5 12-7v-15L8-10Z" fill="#d9a577"/>
+        <path d="M-17-16-3-30 10-9Z" fill="#d2856d"/>
+        <path d="m-3-30 13-7 13 20-13 8Z" fill="#e7a08a"/>
+        <path d="m-5 1 5 1.5v-8l-5-1.6Z" fill="#a16b58" stroke-width="1"/>
+        <path d="m13-7 4-2v-4l-4 2Z" fill="#f9edc9" stroke-width="1"/>
+        <path d="m5-29 9 14m-5-17 9 14" stroke="#b87763" stroke-width=".8"/></g></g><path d="M96 50h8m-4 -4v8" fill="none" stroke="#b58466" stroke-width="1.45"/>
+  </g>
+</svg>

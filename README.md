@@ -7,13 +7,17 @@
 
 Turn a place into a map you can make. Draw a frame around a mountain, city or coastline, then create layered artwork for paper, a laser or a pen plotter, or a relief model for a 3D printer. Topomapper runs in your browser. The default data sources work without an account.
 
-**[Open Topomapper](https://zrnnn.github.io/topomapper/)** · [What's new in 0.7.2](docs/release-notes.md) · [All releases](https://github.com/zrnnn/topomapper/releases)
+**[Open Topomapper](https://zrnnn.github.io/topomapper/)** · [Illustrated beginner’s guide](https://zrnnn.github.io/topomapper/guide/) · [What's new in 0.7.3](docs/release-notes.md) · [All releases](https://github.com/zrnnn/topomapper/releases)
+
+**Making your first map?** Try the Matterhorn example with terrain relief, or frame a few streets in your own neighborhood. The **User guide** button opens a separate tab so you can follow along while keeping your place in the editor. It includes a Bambu Studio walkthrough, a two-spool color example, paper and plotter instructions, and answers to common loading, export and printing questions.
 
 ## Can I sell maps or prints?
 
 Starting with **v0.7.2**, you can use Topomapper to make a gift, teach a class or share a free hobby project. Selling digital maps, engravings or 3D prints made with this version, taking paid commissions, or offering the editor as a commercial service requires **prior written permission** from the maintainer. You can [request permission through the project](https://github.com/zrnnn/topomapper/issues/new).
 
 These terms cover the use of Topomapper and its project-owned materials. Keep the applicable map and landmark credits when sharing your work. Earlier releases through v0.7.1 retain their MIT permissions. [Read the full license](LICENSE)
+
+Every download contains a nonprinting Topomapper origin notice in its file metadata, header or comments. It contains no user identifier. The artwork, model surfaces and print colors carry no visible mark. Editing or converting a file can remove the notice.
 
 ## 1. Choose your area
 
@@ -28,6 +32,8 @@ Choose **2D map** for a paper print, engraving, cut drawing or plot. Choose **3D
 ## 3. Choose what to load
 
 Switch on the layers your map needs, then select **Load map & preview**. **Water areas** includes wide river surfaces, lakes and coastal water. **Rivers** adds channel lines. Streets, smaller streets, buildings, green areas and terrain have separate switches. Place names are available in 2D.
+
+The loading dialog builds an animated little world while Topomapper gathers elevation and map layers and renders your preview. The progress bar shows how far the job has come and an approximate time remaining when available. Large city searches may show a time allowance while checking original buildings and landmarks.
 
 ![Layer selection for a 3D map, showing the terrain, water, roads and building switches](docs/images/layers.webp)
 
@@ -47,11 +53,11 @@ Start with **Alpine Atlas** for a general map, **Shaded Landscape** for a poster
 
 ### 3D prints
 
-Set the finished print width, up to a **300 × 300 mm** footprint. **100% terrain relief** preserves the real height-to-distance ratio at that scale. Adjust it from 10% to 500% to soften or exaggerate slopes. Under **Layer adjustments**, select a layer to set its color and available dimensions. Choose **Prepare printable model** to inspect the finished geometry before downloading.
+Set the finished print width, up to a **300 × 300 mm** footprint. **100% terrain relief** preserves the real height-to-distance ratio at that scale. Adjust it from 10% to 500% to soften or exaggerate slopes. **Base thickness** sets the distance from the print bed to the lowest visible ground or water surface. Model details show the base and the total height, including buildings and raised features. Choose **City block** for a flat city or enable terrain relief to retain real elevation differences. Under **Layer adjustments**, select a layer to set its color and available dimensions. Choose **Prepare printable model** to inspect the finished geometry before downloading.
 
 ![Close-up of the Berlin city model with colored buildings, streets, parks and water in the 3D preview](docs/images/berlin-buildings.webp)
 
-Rivers follow the terrain. Each lake or reservoir stays level at its mapped elevation or an estimate from its shoreline. Identified seas and oceans use mean sea level. In the 3D preview and export, a narrow strip of terrain blends toward level water to reduce steps where elevation samples cross the shoreline. Colored features extend up to 1 mm into the ground. Measured building heights take priority. Where heights are missing, estimates vary with the building footprint and use. **Model details** shows what the model contains.
+Rivers follow the terrain. Each lake or reservoir stays level at its mapped elevation or an estimate from its shoreline. Identified seas and oceans use mean sea level. In the 3D preview and export, a narrow strip of terrain blends toward level water to reduce steps where elevation samples cross the shoreline. Colored features extend up to 1 mm into the ground. Measured building heights take priority. Where heights are missing, each footprint gets a repeatable estimate based on its size, building use and nearby mapped roofs. Under **Layer adjustments → Buildings**, set **Estimated height variation** to 0% for uniform estimates or 100% for the full range of 50–150% of the typical printable height. At city scale, the typical printable height is raised enough to show differences above the streets. **Model details** shows what the model contains.
 
 ## 5. Export
 
@@ -68,11 +74,23 @@ Open **Export**, choose a format and use its download button. In 3D, **Prepare &
 
 ![K2 terrain model in the export step, with the 3MF download controls visible](docs/images/k2-export.webp)
 
-**For a multicolor print**, open the 3MF as a project in Bambu Studio or OrcaSlicer. Select your printer and print profile, match the virtual PLA colors to your loaded spools, then slice and check the filament preview. For a laser or plotter, assign operations to the imported drawing layers and check the physical dimensions before sending the job.
+### Your first Bambu print
+
+1. Download **3MF** from Topomapper. In Bambu Studio, use **File → Open Project** to keep the map parts and their colors.
+2. In **Prepare**, choose the printer, installed nozzle, build plate and print profile you will use. Arrange the map and leave room for the prime tower if Studio adds one.
+3. For an AMS print, expand the map under **Objects**. Each part has a project filament. Use **Change Filament** on a part to assign it to another color. With one spool, you can start with the **STL** download and a single-filament project instead.
+4. Choose **Slice plate → Preview**. Set **Color Scheme** to **Filament** and move the layer slider to check the ground, water and rooftops. Review the print time and filament estimate.
+5. Choose **Print plate**, select your connected printer, and match the project filaments to the spools actually loaded before confirming.
+
+[Follow the illustrated Bambu Studio walkthrough](https://zrnnn.github.io/topomapper/guide/#bambu) · [Get Bambu Studio](https://github.com/bambulab/BambuStudio/releases)
+
+### Laser and plotter files
+
+For a laser or plotter, assign operations to the imported drawing layers and check the physical dimensions before sending the job.
 
 ## If a layer is missing
 
-- **Provider timeout or rate limit.** Topomapper tries other OpenStreetMap mirrors for building footprints and landmark links. It also retries interrupted model downloads from the 3D Model Repository. A 3D map with Buildings enabled can use up to eight minutes, including preview preparation. Other maps keep their usual loading window. In dense areas Topomapper lists original OSM building IDs, skips duplicates, and fetches missing geometry in batches. If the survey pauses, **Continue loading original buildings** resumes the outstanding work. The loading details distinguish the number of OSM records checked from the buildings retained at print scale. Completed areas stay available while it checks gaps. Once loading finishes, use **Retry map layers** for missing coverage, or **Retry OpenStreetMap details** for another pass. The export step warns about partial coverage and lets you download it.
+- **Provider timeout or rate limit.** Topomapper tries other OpenStreetMap mirrors for building footprints and landmark links. It also retries interrupted model downloads from the 3D Model Repository. For citywide selections, elevation and map layers load together and the first pass reserves time for a usable preview within two minutes. If original buildings or landmarks are still missing, use the existing retry action. An explicit 3D building continuation can use up to eight minutes. In dense areas Topomapper lists original OSM building IDs, skips duplicates, and fetches missing geometry in batches. If the survey pauses, **Continue loading original buildings** resumes the outstanding work. The loading details distinguish the number of OSM records checked from the buildings retained at print scale. Completed areas stay available while it checks gaps. Once loading finishes, use **Retry map layers** for missing coverage, or **Retry OpenStreetMap details** for another pass. The export step warns about partial coverage and lets you download it.
 - **Loading a whole city takes too long.** Turn off smaller streets or use a smaller selection for individual buildings. Zooming into an already generated preview only magnifies the map. Change the selected area and load again to request finer data.
 - **A landmark has an ordinary roof.** In 3D mode, enable **Buildings**. Topomapper checks OSM model links and two location-based catalogs. Available printable models keep their modeled roofs, arches, towers and courtyards. A whole-city print can be too small to show a particular landmark. Select a smaller area for more detail. Where no usable model exists, the map uses the building footprint and available height.
 - **Need a different data service.** Open **Area → Data provider options** to configure a supported provider or your own endpoint. A commercial or private provider may require its own key.

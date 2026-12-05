@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Contour lines</title>
+  <desc>Nested topo lines on a folded cream map sheet.</desc>
+  <g fill="none" stroke="#554738" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="65" cy="96" rx="42" ry="7" fill="#9b795a" stroke="none" opacity=".18"/><path d="M15 66 64 34l48 23 1 9-48 29-50-22Z" fill="#d4b28e"/><path d="M15 66 64 34l48 23-48 29Z" fill="#fff9ed"/><path d="M31 66q2-9 17-11 9-1 13-9 5-5 13 1 21 3 21 10-3 5-12 8-9 13-22 11-3-6-17-5-9 1-13-5Zm11-3q3-5 13-5 6-1 8-6 5-4 10 0 15 3 13 6-12 4-13 10-7 6-13 1-4-3-10-2-5 1-8-4Zm15 0q6-1 9-5 6-3 11 0-5 1-7 5-2 4-7 2Z" fill="none" stroke="#6f866c" stroke-width="1.5"/><path d="M97 34h10m-5 -5v10" fill="none" stroke="#b58466" stroke-width="1.45"/>
+  </g>
+</svg>

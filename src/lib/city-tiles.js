@@ -5,8 +5,8 @@ import {PbfReader} from 'pbf';
 import {stitchTileWater} from './water-outlines.js';
 export {stitchTileWater} from './water-outlines.js';
 import {latitudeY,yLatitude,validateBounds} from './terrain.js';
-import {readBounded,DataLimitError,downloadDetail} from './data-budget.js';
-import {cachedBytes,cacheBytes} from './data-cache.js';
+import {DataLimitError} from './data-budget.js';
+import {readVectorSource,tileManifest} from './vector-source.js';
 import {emptyMapData,mapProjection} from './map-parser.js';
 import {roadRecord,riverRecord} from './road-style.js';
 import {locationBins} from './building-inventory.js';
@@ -24,7 +24,6 @@ const tileSources=[
   {name:'VersaTiles / Shortbread',url:'https://tiles.versatiles.org/tiles/osm/tiles.json',buildings:'buildings',
     layers:{water_polygons:'water',ocean:'water',land:'green',water_lines:'rivers',streets:'roads',place_labels:'labels',mountain_peaks:'labels',buildings:'buildings'}}
 ];
-const resumeAt=new Map();
 function intersectsFrame(x,y,n,west,east,north,south,width,height,shape){
   const left=(x/n-west)/(east-west)*width-width/2;
   const right=((x+1)/n-west)/(east-west)*width-width/2;
@@ -57,46 +56,6 @@ export function vectorTilePlan(bounds,{maxTiles=16,maxZoom=12,width=200,height=w
       if(tiles.length<=maxTiles || z===0)return {z,tiles};
     }
     z--;
-  }
-}
-async function getBytes(url,{signal,budget,maxBytes=4*1024*1024,fetchImpl=fetch,progress=()=>{},stallMs=12000}){
-  const host=new URL(url).hostname;
-  const key='vector-v2:'+url;
-  const hit=await cachedBytes(key);
-  signal?.throwIfAborted();
-  if(hit){progress(`Using cached data from ${host}`);return {bytes:hit};}
-  if(budget && budget.bytes>=budget.maxBytes)throw new DataLimitError('Map download budget reached');
-  if(Date.now()<resumeAt.get(host))throw new Error('HTTP 429 rate limit cooldown');
-  progress(`Connecting to ${new URL(url).hostname}…`);
-  const stalled=new AbortController();
-  const requestSignal=signal?AbortSignal.any([signal,stalled.signal]):stalled.signal;
-  let timer;
-  const resetTimer=()=>{
-    clearTimeout(timer);
-    timer=setTimeout(()=>stalled.abort(),stallMs);
-  };
-  resetTimer();
-  try {
-    const response=await fetchImpl(url,{signal:requestSignal});
-    if(!response.ok){
-      if(response.status===429){
-        const retry=response.headers?.get('Retry-After');
-        const until=retry && Number.isFinite(Number(retry))?Date.now()+Number(retry)*1000:Date.parse(retry);
-        resumeAt.set(host,Math.max(Date.now()+30000,until||0));
-      }
-      void response.body?.cancel().catch(()=>{});
-      throw new Error(`HTTP ${response.status}${response.status===429?' rate limit exceeded':''}`);
-    }
-    const data=await readBounded(response,{signal:requestSignal,budget,maxBytes,onProgress:p=>{
-      resetTimer();
-      progress(downloadDetail(url,p));
-    }});
-    return {bytes:data,save:()=>cacheBytes(key,data)};
-  } catch (error) {
-    if(stalled.signal.aborted && !signal?.aborted)throw new Error('Tile download stalled');
-    throw error;
-  } finally {
-    clearTimeout(timer);
   }
 }
 // XYZ sizes are fixed by the source. A neighborhood usually fits in four
@@ -150,31 +109,41 @@ export function adaptiveCityPlan(state,metadata,source,neighborhood,cityBuilding
 
 export async function loadCityTiles(state,{
   signal,budget,progress=()=>{},fetchImpl=fetch,stallMs=6500,
-  neighborhood=false,cityBuildings=false,onTileProgress=()=>{},continuation=null,urbanFallback=false,targetTiles,sourceHealth=new Map(),retryIndices
+  neighborhood=false,cityBuildings=false,onTileProgress=()=>{},continuation=null,urbanFallback=false,targetTiles,sourceHealth=new Map(),retryIndices,pending
 }={}){
   const sources=new Map(), failures=new Set(), used=new Set();
+  const manifests=new Map();
+  async function readManifest(source,cacheOnly){
+    const manifest=await readVectorSource([source.url],{
+      signal,budget,pending,fetchImpl,stallMs,progress,maxBytes:128*1024,cacheOnly
+    },bytes=>tileManifest(bytes,source.url));
+    if(manifest)manifests.set(source,manifest);
+    return manifest;
+  }
   function getSource(source){
-    if(!sources.has(source))sources.set(source,(async()=>{
-      const metadata=await getBytes(source.url,{signal,budget,fetchImpl,stallMs,progress,maxBytes:128*1024});
-      const meta=JSON.parse(new TextDecoder().decode(metadata.bytes));
-      const path=meta.tiles?.[0];
-      if(typeof path!=='string' || !['{x}','{y}','{z}'].every(token=>path.includes(token)))throw new Error('Invalid tile URL template');
-      const template=path.startsWith('/')?new URL(source.url).origin+path:path;
-      if(!template.startsWith('https://'))throw new Error('Invalid tile protocol');
-      void metadata.save?.();
-      return {meta,template};
-    })());
+    if(manifests.has(source))return manifests.get(source);
+    if(!sources.has(source))sources.set(source,readManifest(source,false));
     return sources.get(source);
   }
-  let primary,meta;
-  for(const source of tileSources){
+  await Promise.all(tileSources.map(source=>readManifest(source,true)));
+  const cachedFirst=[...tileSources].sort((a,b)=>Number(manifests.has(b))-Number(manifests.has(a)));
+  let primary,plan;
+  const needsFootprints=cityBuildings || (neighborhood&&selectedLayers(state).buildings);
+  for(const source of cachedFirst){
     signal?.throwIfAborted();
     try {
-      const found=await getSource(source);
-      const hasBuildings=!Array.isArray(found.meta.vector_layers) ||
-        found.meta.vector_layers.some(layer=>layer.id===source.buildings && (layer.minzoom??0)<=14);
-      if(neighborhood && selectedLayers(state).buildings && !hasBuildings)throw new Error('Tile source does not include building detail');
-      primary=source;meta=found.meta;break;
+      const {meta}=await getSource(source);
+      const hasBuildings=!Array.isArray(meta.vector_layers) ||
+        meta.vector_layers.some(layer=>layer.id===source.buildings && (layer.minzoom??0)<=14);
+      if(neighborhood && needsFootprints && !hasBuildings)throw new Error('Tile source does not include building detail');
+      const available=targetTiles?{z:14,tiles:targetTiles}:adaptiveCityPlan(state,meta,source,neighborhood,cityBuildings);
+      if(!primary || (needsFootprints&&hasBuildings&&!available.blocksOnly)){
+        primary=source;plan=available;
+      }
+      if(!needsFootprints || (hasBuildings&&!available.blocksOnly))break;
+      // Even at the usual minimum footprint zoom this frame cannot fit.
+      if(available.blocksOnly && vectorTilePlan(state.renderBbox,{native:true,maxZoom:13,maxTiles:CITY_TILE_LIMIT,
+        width:state.wMm,height:state.hMm,shape:state.shape}).z<13)break;
     }catch(error){
       if(signal?.aborted)throw error;
       failures.add(source.name+': '+error.message);
@@ -182,10 +151,19 @@ export async function loadCityTiles(state,{
     }
   }
   if(!primary)throw new Error([...failures].join(' · '));
-  const plan=targetTiles?{z:14,tiles:targetTiles}:adaptiveCityPlan(state,meta,primary,neighborhood,cityBuildings);
+  const signatureOf=grid=>[!!grid.blocksOnly,...grid.tiles.map(tileKey)].join(':');
+  let signature=signatureOf(plan);
+  if(!targetTiles && continuation && signature!==continuation.signature && Number.isInteger(continuation.zoom) && continuation.zoom>=0 && continuation.zoom<=14){
+    // A mirror can start footprints one zoom deeper. Keep completed districts
+    // on their original grid and let only missing districts read finer tiles.
+    const prior=vectorTilePlan(state.renderBbox,{width:state.wMm,height:state.hMm,shape:state.shape,
+      native:true,maxZoom:continuation.zoom,maxTiles:CITY_TILE_LIMIT});
+    prior.blocksOnly=continuation.blocksOnly;
+    if(cityBuildings&&!prior.blocksOnly)prior.tiles=spreadCityBatches(prior.tiles);
+    if(signatureOf(prior)===continuation.signature){plan=prior;signature=continuation.signature;}
+  }
   const blocksOnly=!!plan.blocksOnly;
   if(blocksOnly && state.outputMode==='2d')throw new Error('This selection exceeds the footprint tile limit. Choose a smaller area for 2D buildings.');
-  const signature=[blocksOnly,...plan.tiles.map(tileKey)].join(':');
   const samePlan=continuation?.signature===signature;
   const start=samePlan?continuation.done:0;
   const next=samePlan?continuation.next:0;
@@ -201,69 +179,79 @@ export async function loadCityTiles(state,{
   const tiles=new Array(indices.length);
   const positions=indices.map(i=>plan.tiles[i]);
   const pointsPerTile=Math.floor(MAP_DETAIL_MULTIPLIER*Math.max(1200,140000/plan.tiles.length));
-  const countPerTile=state.outputMode==='3d'?Infinity:cityBuildings?Math.ceil(MAP_DETAIL_MULTIPLIER*Math.max(64,7500/plan.tiles.length)):2500;
   function update(detail){
     onTileProgress({done:initialDone+(retrying?settled:done),total:retrying?positions.length:plan.tiles.length,
-      elapsedMs:elapsed+performance.now()-started});
+      retrying,batchDone:settled,batchTotal:positions.length,batchElapsedMs:performance.now()-started});
     progress(detail);
   }
-  async function readTile(tile,source,template,index){
-    const url=template.replace('{z}',tile.z).replace('{x}',tile.x).replace('{y}',tile.y);
-    const payload=await getBytes(url,{signal,budget,fetchImpl,stallMs,progress:detail=>progress(`${detail} · tile ${index+1}/${plan.tiles.length}`)});
-    signal?.throwIfAborted();
-    const decoded=decodeCityTile(payload.bytes,tile,state,{neighborhood,source,cityBuildings,blocksOnly,urbanFallback,exactRefs:!!targetTiles,
-      // Leave room to simplify and group small footprints before the final
-      // per-tile cap, while bounding the geometry retained while decoding.
-      buildingPointLimit:Math.max(12000,pointsPerTile*4),buildingCountLimit:Math.max(600,countPerTile*2)});
-    void payload.save?.();
-    return decoded;
+  async function readTile(tile,source,manifest,index,cacheOnly){
+    const y=manifest.meta.scheme==='tms'?2**tile.z-1-tile.y:tile.y;
+    const urls=manifest.templates.map(path=>path.replaceAll('{z}',tile.z).replaceAll('{x}',tile.x).replaceAll('{y}',y));
+    return readVectorSource(urls,{signal,budget,pending,fetchImpl,stallMs,preference:manifest,cacheOnly,
+      progress:detail=>progress(`${detail} · tile ${index+1}/${plan.tiles.length}`)
+    },bytes=>decodeCityTile(bytes,tile,state,{neighborhood,source,cityBuildings,blocksOnly,urbanFallback,exactRefs:!!targetTiles,
+      buildingPointLimit:Math.max(12000,pointsPerTile*4),buildingCountLimit:Infinity}));
   }
   const {sw,ne}=state.renderBbox;
   const west=(sw.lng+180)/360,east=(ne.lng+180)/360,north=latitudeY(ne.lat),south=latitudeY(sw.lat);
+  async function readFromSource(tile,index,source,manifest,cacheOnly){
+    const {meta}=manifest;
+    const useBuildings=cityBuildings||(neighborhood&&selectedLayers(state).buildings);
+    const buildingLayer=meta.vector_layers?.find(layer=>layer.id===source.buildings);
+    if(useBuildings && !blocksOnly && Array.isArray(meta.vector_layers) && !buildingLayer)throw new Error('Building layer unavailable');
+    const minZoom=useBuildings&&!blocksOnly?(buildingLayer?.minzoom??tile.z):tile.z;
+    const maxZoom=meta.maxzoom??14;
+    if(tile.z>maxZoom || minZoom>Math.min(maxZoom,tile.z+1))throw new Error('Tile detail unavailable');
+    async function readChildren(){
+      if(!cacheOnly && expansions>=16)throw new Error('Detailed mirror requests reached the fallback limit');
+      if(!cacheOnly)expansions++;
+      const result=emptyTile();
+      for(let dy=0;dy<2;dy++)for(let dx=0;dx<2;dx++){
+        const x=tile.x*2+dx,y=tile.y*2+dy,z=tile.z+1;
+        if(!intersectsFrame(x,y,2**z,west,east,north,south,state.wMm,state.hMm,state.shape))continue;
+        const child=await readTile({x,y,z},source,manifest,index,cacheOnly);
+        if(!child)return undefined;
+        for(const key of Object.keys(result.data))result.data[key].push(...child.data[key]);
+        result.buildingLocations.push(...child.buildingLocations);
+        result.urbanAreas.push(...child.urbanAreas);
+        result.protectedParks.push(...child.protectedParks);
+        result.omittedPolygons+=child.omittedPolygons;
+      }
+      return result;
+    }
+    if(minZoom>tile.z){
+      // Only expand a missing tile when the mirror starts its layer one
+      // level deeper, within the same worker lane and fallback budget.
+      return readChildren();
+    }
+    try{return await readTile(tile,source,manifest,index,cacheOnly);}
+    catch(error){
+      if(!(error instanceof DataLimitError)||tile.z>=maxZoom||signal?.aborted||
+          (!cacheOnly&&budget&&budget.bytes>=budget.maxBytes))throw error;
+      if(!cacheOnly)progress('Dense tile · trying four smaller sections');
+      return readChildren();
+    }
+  }
   async function fetchTile(tile,index){
     const errors=[];
     const paused=source=>(sourceHealth.get(source)?.until??0)>Date.now();
-    const order=[primary,...tileSources.filter(s=>s!==primary)].sort((a,b)=>Number(paused(a))-Number(paused(b)));
+    const order=[...tileSources].sort((a,b)=>Number(paused(a))-Number(paused(b)));
+    // A previous batch may have used both tilesets. Decode saved coverage
+    // with its own schema before spending time on an unavailable service.
+    if(manifests.size>1 || !manifests.has(order[0])){
+      for(const source of order){
+        signal?.throwIfAborted();
+        if(!manifests.has(source))continue;
+        try{
+          const result=await readFromSource(tile,index,source,manifests.get(source),true);
+          if(result){used.add(source.name);return result;}
+        }catch{signal?.throwIfAborted();}
+      }
+    }
     for(const source of order){
       signal?.throwIfAborted();
       try{
-        const {meta,template}=await getSource(source);
-        const useBuildings=cityBuildings||(neighborhood&&selectedLayers(state).buildings);
-        const buildingLayer=meta.vector_layers?.find(layer=>layer.id===source.buildings);
-        if(useBuildings && !blocksOnly && Array.isArray(meta.vector_layers) && !buildingLayer)throw new Error('Building layer unavailable');
-        const minZoom=useBuildings&&!blocksOnly?(buildingLayer?.minzoom??tile.z):tile.z;
-        const maxZoom=meta.maxzoom??14;
-        if(tile.z>maxZoom || minZoom>Math.min(maxZoom,tile.z+1))throw new Error('Tile detail unavailable');
-        async function readChildren(){
-          if(expansions>=16)throw new Error('Detailed mirror requests reached the fallback limit');
-          expansions++;
-          const result=emptyTile();
-          for(let dy=0;dy<2;dy++)for(let dx=0;dx<2;dx++){
-            const x=tile.x*2+dx,y=tile.y*2+dy,z=tile.z+1;
-            if(!intersectsFrame(x,y,2**z,west,east,north,south,state.wMm,state.hMm,state.shape))continue;
-            const child=await readTile({x,y,z},source,template,index);
-            for(const key of Object.keys(result.data))result.data[key].push(...child.data[key]);
-            result.buildingLocations.push(...child.buildingLocations);
-            result.urbanAreas.push(...child.urbanAreas);
-            result.protectedParks.push(...child.protectedParks);
-            result.omittedPolygons+=child.omittedPolygons;
-          }
-          return result;
-        }
-        let result;
-        if(minZoom>tile.z){
-          // Only expand a missing tile when the mirror starts its layer one
-          // level deeper, within the same worker lane and fallback budget.
-          result=await readChildren();
-        }else{
-          try{result=await readTile(tile,source,template,index);}
-          catch(error){
-            if(!(error instanceof DataLimitError)||tile.z>=maxZoom||signal?.aborted||
-                (budget&&budget.bytes>=budget.maxBytes))throw error;
-            progress('Dense tile · trying four smaller sections');
-            result=await readChildren();
-          }
-        }
+        const result=await readFromSource(tile,index,source,await getSource(source),false);
         sourceHealth.delete(source);
         used.add(source.name);
         return result;
@@ -273,6 +261,7 @@ export async function loadCityTiles(state,{
           const count=(sourceHealth.get(source)?.count??0)+1;
           sourceHealth.set(source,{count,until:count>=2?Date.now()+30000:0});
         }
+        if(error.status===429)failures.add(source.name+': '+error.message);
         errors.push(source.name+': '+error.message);
       }
     }
@@ -288,7 +277,7 @@ export async function loadCityTiles(state,{
         decoded.data.buildings=[];
         const coverageAreas=records=>limitCityFootprints(
           prepareBuildingLod(records,{minArea:.25,tolerance:0,maxBuildings:120}).buildings,Math.min(pointsPerTile,3000));
-        tiles[i]={buildingLocations:decoded.buildingLocations,buildings:limitCityFootprints(buildings,pointsPerTile,countPerTile),data:applyMapPointBudget(decoded.data,{maxPoints:pointsPerTile,fitOverlays:true}).data,
+        tiles[i]={buildingLocations:decoded.buildingLocations,buildings:limitCityFootprints(buildings,pointsPerTile,Infinity,state),data:applyMapPointBudget(decoded.data,{maxPoints:pointsPerTile,fitOverlays:true}).data,
           urbanAreas:coverageAreas(decoded.urbanAreas),protectedParks:coverageAreas(decoded.protectedParks)};
         omittedPolygons+=decoded.omittedPolygons;
         done++;
@@ -315,15 +304,18 @@ export async function loadCityTiles(state,{
     protectedParks.push(...item.protectedParks);
   }
   data.waterAreas=stitchTileWater(data.waterAreas);
-  data.buildings=limitCityFootprints(tiles.flatMap(item=>item.buildings),60000*MAP_DETAIL_MULTIPLIER,state.outputMode==='3d'?Infinity:2500,cityBuildings&&state.outputMode==='3d'?state:null);
+  data.buildings=limitCityFootprints(tiles.flatMap(item=>item.buildings),60000*MAP_DETAIL_MULTIPLIER,Infinity,state);
   return {data,buildingLocations:bins.values(),urbanAreas,protectedParks,coverage,omittedPolygons,tiles:done,zoom:plan.z,blocksOnly,issues:[...failures].slice(0,3),
     source:([...used].join(' + ')||primary.name)+(blocksOnly?' · mapped urban areas':cityBuildings?' · city footprint tiles':neighborhood?' · detailed vector tiles':'')};
 }
-function tileBuilding(properties,osmRef) {
+function tileBuilding(properties,osmRef,source) {
   const mapped=buildingHeight(properties);
   const render=buildingHeight({height:properties.render_height});
-  const height=mapped.source!=='fallback'?mapped:render.source==='fallback'?mapped:
-    {...render,estimated:true,source:'tile'};
+  // OpenMapTiles writes 5 m at ground level when a feature has neither
+  // a height nor a floor count. The tile does not distinguish it from 5 m.
+  const placeholder=source===tileSources[0]&&render.metres===5&&!Number(properties.render_min_height);
+  const height=mapped.source==='fallback'&&render.source!=='fallback'&&!placeholder
+    ?{...render,estimated:true,source:'tile'}:mapped;
   return {detailSource:'vector',name:String(properties.name||'Building'),landmark:isLandmark(properties),height,...buildingUse(properties),...(osmRef?{osmRef}:{}),
     hide3d:[true,1,'true'].includes(properties.hide_3d)};
 }
@@ -393,7 +385,16 @@ export function decodeCityTile(bytes,{x,y,z},state,{neighborhood=false,cityBuild
         const featureId=feature.id;
         const osmKind=z===14&&source===tileSources[0]&&Number.isSafeInteger(featureId)&&featureId>10
           ?({2:'way',3:'relation'})[featureId%10]:null;
-        const attributes=building?tileBuilding(p,osmKind?`${osmKind}/${Math.floor(featureId/10)}`:null):category==='water'?waterElevation(p,name):{};
+        const attributes=building?tileBuilding(p,osmKind?`${osmKind}/${Math.floor(featureId/10)}`:null,source):category==='water'?waterElevation(p,name):{};
+        if(building && state.outputMode==='2d' && Number.isSafeInteger(featureId)){
+          const [left,top,right,bottom]=feature.bbox(),extent=layer.extent;
+          if(left<=0 || top<=0 || right>=extent || bottom>=extent){
+            // A vector ID alone can be local to a tile. Without a typed OSM
+            // reference require both tiles to report the same source bounds.
+            const bounds=[x*extent+left,y*extent+top,x*extent+right,y*extent+bottom];
+            attributes.tileRoofKey=JSON.stringify([source.name,z,attributes.osmRef ?? [featureId,extent,...bounds]]);
+          }
+        }
         if(building&&state.outputMode==='3d'&&attributes.hide3d)continue;
         const polygons=classifyRings(feature.loadGeometry()).map(rings=>rings.map(mapRing))
           .filter(polygon=>{

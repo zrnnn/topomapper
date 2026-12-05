@@ -1,3 +1,4 @@
+import {EXPORT_NOTICE} from './export-origin.js';
 import {DxfWriter, Units, LWPolylineFlags, TextHorizontalAlignment, point2d, point3d} from '@tarikjabiri/dxf';
 
 export function createMapDrawing(heightMm) {
@@ -31,5 +32,31 @@ export function createMapDrawing(heightMm) {
     drawing.addText(at, height, value, {layerName: layer(name, color),
       horizontalAlignment: TextHorizontalAlignment.Center, secondAlignmentPoint: at});
   }
-  return {writePolyline, writeText, hasGeometry:()=>layers.size>0, serialize: () => drawing.stringify()};
+  return {writePolyline, writeText, hasGeometry:()=>layers.size>0, serialize: () => drawing.stringify().replace('2\nHEADER\n', `2\nHEADER\n999\n${EXPORT_NOTICE}\n`)};
+}
+export function writeDrawingDxf(drawing,{height,frame,contours,styles,labels}){
+  const {writePolyline,writeText,serialize,hasGeometry}=createMapDrawing(height);
+  const water=styles.waterAreas,waterVisible=water.enabled&&(water.opacity??100)>0;
+  const contourLines=waterVisible?drawing.contoursOutsideWater??drawing.contours:drawing.contours;
+  if(contours.enabled)for(const group of contourLines){
+    for(const line of group)writePolyline('CONTOURS',line.points,contours.color);
+  }
+  for(const [key,style,layer] of [
+    ['buildings',styles.buildings,'BUILDINGS'],['green',styles.greenAreas,'GREEN_AREAS'],['water',styles.waterAreas,'WATER_AREAS']
+  ]){
+    if(!style.enabled)continue;
+    for(const {polygons} of drawing[key])for(const polygon of polygons)for(const ring of polygon){
+      writePolyline(layer,ring,key==='buildings'?style.outline:style.color,true);
+    }
+  }
+  const rivers=waterVisible?drawing.riversOutsideWater??drawing.rivers:drawing.rivers;
+  if(styles.rivers.enabled)for(const line of rivers)writePolyline('RIVERS',line.points,styles.rivers.color);
+  if(styles.roads.enabled)for(const line of drawing.roads){
+    writePolyline('ROADS_'+String(line.roadClass||'road').toUpperCase(),line.points,styles.roads.color);
+  }
+  for(const {name,x,y,size} of labels)writeText('LABELS',name,x,y,size,styles.labels.color);
+  const frameOnly=!hasGeometry();
+  if(frame)writePolyline('FRAME',drawing.frame,'#6B7280',true);
+  else if(frameOnly)throw new Error('No visible features to export.');
+  return {dxf:serialize(),frameOnly};
 }

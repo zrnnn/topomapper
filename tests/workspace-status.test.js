@@ -40,7 +40,7 @@ test('Active loading takes priority over ready previews, and context restores af
     assert.equal(nodes.get('[data-activity-title]').textContent,'Downloading terrain');
     nodes.get('[data-activity-cancel]').onclick();
     assert.equal(cancelled,1);
-    assert.equal(nodes.get('[data-activity-detail]').textContent,'Cancelling…');
+    assert.equal(nodes.get('[data-activity-title]').textContent,'Cancelling…');
     status.update('area',{state:'success',title:'Area ready',percent:100});
     assert.equal(card.open,false);
     status.update('export',{state:'success',title:'Export ready',percent:100});
@@ -62,4 +62,24 @@ test('The five-step wizard exposes only reached setup and preview steps',()=>{
   const ready=workflowAvailability({wizard:'area',ready:true,view:'preview',step:'3'});
   assert.equal(ready.export.current,true);
   assert.ok(ready.preview.complete&&!ready.preview.disabled);
+});
+
+test('Only visible work needs a once-per-second progress update',t=>{
+  const start=t.mock.method(globalThis,'setInterval',()=>1234);
+  const stop=t.mock.method(globalThis,'clearInterval',()=>{});
+  const root=new EventTarget(),node={setAttribute(){},removeAttribute(){}};
+  const card={dataset:{},open:false,querySelector:()=>node,showModal(){this.open=true;},close(){this.open=false;}};
+  root.querySelectorAll=()=>[card];root.hidden=false;
+  const panel=createWorkspaceStatus(root);
+  assert.equal(start.mock.callCount(),0);
+  panel.update('area',{title:'Terrain'});
+  panel.update('area',{title:'Tiles'});
+  assert.equal(start.mock.callCount(),1);
+  root.hidden=true;root.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(stop.mock.callCount(),1);assert.equal(card.dataset.background,'true');
+  root.hidden=false;root.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(start.mock.callCount(),2);
+  panel.update('area',{state:'success',title:'Ready'});
+  assert.equal(stop.mock.callCount(),2);
+  panel.dispose();
 });

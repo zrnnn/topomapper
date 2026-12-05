@@ -1,8 +1,19 @@
 import {mapChanges} from './map-transfer.js';
 import {loadTerrain} from './terrain.js';
-import {packPrintableMeshes,unpackPrintableMeshes} from './mesh-transfer.js';
+import {packPrintableMeshes} from './mesh-transfer.js';
 import manifoldWasm from 'manifold-3d/manifold.wasm?url';
 let enginePromise;
+let preparedModelInput;
+let preparedMapDrawing,preparedContours,preparedWaterContours,preparedDrawing;
+async function modelInputFor({state,settings,geometryRevision}){
+  const {modelInput,modelInputKey,validateModelSettings}=await import('./model.js');
+  validateModelSettings(settings);
+  const key=geometryRevision==null?null:JSON.stringify([geometryRevision,modelInputKey(settings)]);
+  if(key!=null&&preparedModelInput?.key===key)return preparedModelInput.input;
+  const input=modelInput(state,settings);
+  preparedModelInput=key==null?null:{key,input};
+  return input;
+}
 function getEngine(){
   enginePromise??=import('manifold-3d').then(({default:init})=>init({locateFile:()=>manifoldWasm})).then(engine=>{engine.setup();return engine;});
   return enginePromise;
@@ -32,24 +43,64 @@ self.onmessage=async({data:{type,payload}})=>{
         }});
       self.postMessage({mapPatch:mapChanges(lastData,result)});
       return;
+    } else if(type==='drawing') {
+      const {state,mapKey,contourKey,key}=payload;
+      preparedDrawing=null;
+      const {prepareMapDrawing,prepareContourDrawing,prepareWaterContours}=await import('./drawing.js');
+      if(preparedMapDrawing?.key!==mapKey)preparedMapDrawing={key:mapKey,value:await prepareMapDrawing(state)};
+      const needsContours=state.contour.enabled!==false;
+      if(needsContours&&preparedContours?.key!==contourKey){
+        preparedContours={key:contourKey,value:await prepareContourDrawing(state)};
+      }
+      const contours=needsContours?preparedContours.value:[],water=preparedMapDrawing.value.water;
+      if(needsContours&&(preparedWaterContours?.contours!==contours||preparedWaterContours?.water!==water)){
+        preparedWaterContours={contours,water,value:await prepareWaterContours(state,contours,water)};
+      }
+      result={...preparedMapDrawing.value,contours,contoursOutsideWater:needsContours?preparedWaterContours.value:[]};
+      preparedDrawing={key,data:result};
+    } else if(type==='drawing-dxf') {
+      const drawing=payload.drawing??(preparedDrawing?.key===payload.key?preparedDrawing?.data:null);
+      if(drawing){
+        const {writeDrawingDxf}=await import('./dxf.js');
+        result=writeDrawingDxf(drawing,payload.options);
+      }else result=null;
+    } else if(type==='drawing-relief') {
+      const {renderReliefPixels}=await import('./relief-raster.js');
+      result=await renderReliefPixels(payload.state,payload.options);
+    } else if(type==='drawing-png') {
+      const {renderPrintPng}=await import('./png-render.js');
+      try{result=await renderPrintPng(payload);}finally{payload.bitmap.close();}
     } else if(type==='model-preview') {
+      self.postMessage({progress:{percent:5,detail:'Starting the 3D preview engine…'}});
       const [engine,{buildQuickModel}]=await Promise.all([getEngine(),import('./quick-model.js')]);
-      result=buildQuickModel(engine,payload.state,payload.settings);
+      self.postMessage({progress:{percent:18,detail:'Preparing terrain and printable layer geometry…'}});
+      const input=await modelInputFor(payload);
+      self.postMessage({progress:{percent:55,detail:'Building terrain and layer surfaces…'}});
+      result=buildQuickModel(engine,payload.state,payload.settings,input,{displayOnly:true});
+      self.postMessage({progress:{percent:90,detail:'Sending the finished surfaces to the 3D viewer…'}});
     } else if(type==='model') {
       self.postMessage({progress:{percent:2,detail:'Starting solid-modeling engine'}});
       const [engine,{buildModel}]=await Promise.all([getEngine(),import('./model.js')]);
-      result=await buildModel(engine,payload.state,payload.settings,progress=>self.postMessage({progress}));
+      result=await buildModel(engine,payload.state,payload.settings,progress=>self.postMessage({progress}),
+        {colorMesh:payload.display!==false,input:await modelInputFor(payload)});
+    } else if(type==='model-display'){
+      const {previewBuffers}=await import('./preview-buffers.js');
+      result=previewBuffers(payload.mesh,payload.parts);
     } else if(type==='model-export') {
       self.postMessage({progress:'Encoding model file…'});
-      const {exportModel}=await import('./model-export.js');result=await exportModel(unpackPrintableMeshes(payload.model),payload.format);
+      const {exportModel}=await import('./model-export.js');result=await exportModel(payload.model,payload.format);
     }
     else throw new Error('Unknown operation.');
     const transfers=[];
+    if(type==='drawing-relief'&&result)transfers.push(result.buffer);
+    if(type==='model-display')transfers.push(result.positions.buffer,result.colors.buffer,result.indices.buffer);
     if(type==='model-preview'||(type==='model' && payload.display!==false)){
-      const {previewBuffers}=await import('./preview-buffers.js');
-      result.display=previewBuffers(result.mesh,result.parts);
-      transfers.push(result.display.positions.buffer,result.display.colors.buffer);
-      if(type==='model-preview')delete result.mesh;
+      if(!result.display){
+        const {previewBuffers}=await import('./preview-buffers.js');
+        result.display=previewBuffers(result.mesh,result.parts);
+      }
+      transfers.push(result.display.positions.buffer,result.display.colors.buffer,result.display.indices.buffer);
+      if(result.display.layers)transfers.push(result.display.layers.buffer);
     }
     if(type==='model')result=packPrintableMeshes(result,transfers);
     if(type==='terrain')transfers.push(result.h.buffer);

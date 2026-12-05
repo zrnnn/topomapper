@@ -15,12 +15,16 @@ function polygonTile(rings,name='water',kind,field='class'){
   const pbf=new PbfWriter();
   pbf.writeMessage(3,(_unused,layer)=>{
     layer.writeStringField(1,name);layer.writeVarintField(5,4096);layer.writeVarintField(15,2);
-    if(kind){
-      layer.writeStringField(3,field);
-      layer.writeMessage(4,(_unused,value)=>value.writeStringField(1,kind),null);
+    const properties=typeof kind==='object'&&kind!==null?Object.entries(kind):kind?[[field,kind]]:[];
+    for(const [key,value] of properties){
+      layer.writeStringField(3,key);
+      layer.writeMessage(4,(_unused,writer)=>{
+        if(typeof value==='number')writer.writeVarintField(5,value);
+        else writer.writeStringField(1,value);
+      },null);
     }
     layer.writeMessage(2,(_unused,feature)=>{
-      if(kind)feature.writePackedVarint(2,[0,0]);
+      if(properties.length)feature.writePackedVarint(2,properties.flatMap((_,i)=>[i,i]));
       feature.writeVarintField(3,3);feature.writePackedVarint(4,commands);
     },null);
   },null);return pbf.finish();
@@ -90,6 +94,17 @@ test('Native building tiles preserve holes and height fallback, and honor the bu
   assert.deepEqual(data.buildings[0].height,{metres:9,estimated:true,source:'fallback'});
   assert.equal(decodeCityTile(bytes,tile,{...state,loadLayers:{buildings:false}},{neighborhood:true}).data.buildings.length,0);
   assert.equal(decodeCityTile(bytes,tile,state).data.buildings.length,0);
+});
+
+test('OpenMapTiles default render heights use the fallback without overriding tagged heights',()=>{
+  const rings=[[[100,100],[900,100],[900,900],[100,900]]],tile={x:2,y:1,z:2};
+  const height=properties=>decodeCityTile(polygonTile(rings,'building',properties),tile,state,
+    {neighborhood:true}).data.buildings[0].height;
+  assert.equal(height({render_height:5,render_min_height:0}).source,'fallback');
+  assert.deepEqual(height({render_height:5,height:5}),{metres:5,estimated:false,source:'height'});
+  assert.equal(height({render_height:5,'building:levels':2}).metres,6);
+  assert.equal(height({render_height:5,render_min_height:1}).source,'tile');
+  assert.equal(height({render_height:24}).metres,24);
 });
 
 test('Gateway failure switches to independent Shortbread tiles, including inland and ocean water',async()=>{
@@ -267,4 +282,114 @@ test('Tiny mapped houses survive a city tile as a bounded printable group; 2D an
   assert.ok(groups[0].footprint<=16*10*8*(100/4096)**2+1e-6);
   assert.deepEqual(decode({...frame,outputMode:'2d'},{}),[]);
   assert.deepEqual(decode(frame,{exactRefs:true}),[]);
+});
+
+// Each replay needs its own manifest generation while sharing the ordinary byte cache.
+async function isolateTileManifests(t){
+  const {cacheBytes,cachedBytes}=await import('../src/lib/data-cache.js');
+  const keys=['https://tiles.openfreemap.org/planet','https://tiles.versatiles.org/tiles/osm/tiles.json'].map(url=>'vector-v2:'+url);
+  const old=await Promise.all(keys.map(key=>cachedBytes(key)));
+  let now=Date.now()+2*86400000;
+  const clock=t.mock.method(Date,'now',()=>now);
+  t.after(async()=>{
+    clock.mock.restore();
+    for(const [i,data] of old.entries())if(data)await cacheBytes(keys[i],data);
+  });
+  return {expire:()=>{now+=2*86400000;}};
+}
+
+test('A mixed-provider city reopens offline with its saved roofs and confirmed empty district', async t=>{
+  const {loadCityTiles}=await import('../src/lib/city-tiles.js');
+  const {cacheBytes}=await import('../src/lib/data-cache.js');
+  await isolateTileManifests(t);
+  const sources=[
+    ['https://tiles.openfreemap.org/planet','building','primary'],
+    ['https://tiles.versatiles.org/tiles/osm/tiles.json','buildings','mirror']
+  ];
+  const keys=sources.map(([url])=>'vector-v2:'+url);
+  for(const [i,[,layer,host]] of sources.entries()){
+    await cacheBytes(keys[i],new TextEncoder().encode(JSON.stringify({
+      tiles:['https://'+host+'.city-replay.test/{z}/{x}/{y}'],
+      maxzoom:14,vector_layers:[{id:layer,minzoom:13}]
+    })));
+  }
+  const n=2**13,frame={...state,outputMode:'3d',wMm:240,hMm:200,renderBbox:{
+    sw:{lat:yLatitude(2691/n)+1e-8,lng:4395/n*360-180+1e-8},
+    ne:{lat:yLatitude(2690/n)-1e-8,lng:4398/n*360-180-1e-8}}};
+  const roof=[[[500,500],[2600,500],[2600,2700],[500,2700]]];
+  let offline=false;
+  const calls=[];
+  const options={cityBuildings:true,fetchImpl:async url=>{
+    const parsed=new URL(url),x=Number(parsed.pathname.split('/')[2]);
+    calls.push(url);
+    if(offline || (parsed.hostname.startsWith('primary')&&x!==4395))return new Response(null,{status:502});
+    const data=x===4397?new Uint8Array():polygonTile(roof,parsed.hostname.startsWith('primary')?'building':'buildings');
+    return new Response(data);
+  }};
+  const cold=await loadCityTiles(frame,options);
+  assert.equal(cold.coverage.total,3);
+  assert.equal(cold.coverage.done,3);
+  assert.equal(cold.data.buildings.length,2);
+  offline=true;
+  calls.length=0;
+  const warm=await loadCityTiles(frame,options);
+  assert.deepEqual(warm.data,cold.data);
+  assert.equal(warm.coverage.done,3);
+  assert.deepEqual(calls,[],'Previously validated fallback tiles should reopen without a network attempt');
+});
+
+test('A Berlin continuation keeps completed districts when its mirror uses a finer building grid',async t=>{
+  const {loadCityTiles}=await import('../src/lib/city-tiles.js');
+  const cache=await isolateTileManifests(t);
+  const primary='https://tiles.openfreemap.org/planet',mirror='https://tiles.versatiles.org/tiles/osm/tiles.json';
+  let resumed=false;
+  const visited=[];
+  const frame={...state,outputMode:'3d',wMm:240,hMm:200,renderBbox:{sw:{lat:52.34,lng:13.09},ne:{lat:52.68,lng:13.76}}};
+  const fetchImpl=async url=>{
+    if(url===primary && resumed)return new Response(null,{status:503});
+    if(url===primary || url===mirror){
+      const backup=url===mirror;
+      return Response.json({tiles:['https://district-replay.test/'+(backup?'mirror':'first')+'/{z}/{x}/{y}'],
+        maxzoom:14,vector_layers:[{id:backup?'buildings':'building',minzoom:backup?14:13}]});
+    }
+    const [,source,z,x,y]=new URL(url).pathname.split('/');
+    visited.push([source,+z,+x,+y]);
+    return new Response(new Uint8Array());
+  };
+  const first=await loadCityTiles(frame,{cityBuildings:true,fetchImpl});
+  assert.equal(first.coverage.zoom,13);
+  assert.equal(first.coverage.done,32);
+  const complete=new Set(visited.map(([,,x,y])=>x+'/'+y));
+  visited.length=0;
+  resumed=true;cache.expire();
+  const second=await loadCityTiles(frame,{cityBuildings:true,fetchImpl,continuation:first.coverage});
+  assert.equal(second.coverage.signature,first.coverage.signature);
+  assert.equal(second.coverage.start,32);
+  assert.ok(second.coverage.done>first.coverage.done);
+  assert.ok(visited.length>0);
+  for(const [source,z,x,y] of visited){
+    assert.equal(source,'mirror');assert.equal(z,14);
+    assert.ok(!complete.has((x>>1)+'/'+(y>>1)),'No visit to a previously completed district');
+  }
+});
+
+test('2D city coverage can use a footprint source when the first manifest offers only land use',async t=>{
+  const {loadCityTiles}=await import('../src/lib/city-tiles.js');
+  await isolateTileManifests(t);
+  const frame={...state,outputMode:'2d',wMm:240,hMm:200,renderBbox:{sw:{lat:52.34,lng:13.09},ne:{lat:52.68,lng:13.76}}};
+  const districts=new Set();
+  const result=await loadCityTiles(frame,{cityBuildings:true,fetchImpl:async url=>{
+    if(url.endsWith('/planet'))return Response.json({tiles:['https://land.fixture/{z}/{x}/{y}'],
+      maxzoom:12,vector_layers:[{id:'landuse'}]});
+    if(url.endsWith('/tiles.json'))return Response.json({tiles:['https://roofs.fixture/{z}/{x}/{y}'],
+      maxzoom:14,vector_layers:[{id:'buildings',minzoom:13}]});
+    assert.ok(url.startsWith('https://roofs.fixture/13/'));
+    districts.add(url);
+    return new Response(polygonTile([[[512,512],[3520,512],[3520,3520],[512,3520]]],'buildings'));
+  }});
+  assert.equal(result.coverage.done,32);
+  assert.equal(districts.size,32);
+  assert.ok(result.data.buildings.length>0);
+  assert.equal(result.blocksOnly,false);
+  assert.match(result.source,/VersaTiles/);
 });

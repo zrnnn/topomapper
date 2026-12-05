@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Cloud</title>
+  <desc>A cream sketch cloud with a few drifting marks.</desc>
+  <g fill="none" stroke="#554738" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(60 63) scale(1.35)"><path d="M-25 7c-9 0-10-10-2-12 1-8 9-11 15-7 4-11 21-10 24 2 9-3 17 2 17 9 0 5-4 8-11 8Z" fill="#fff9ed" stroke="#aa9479"/><path d="M-23 13h11m7 0h8" fill="none" stroke="#b8a78d" stroke-width="1.2"/></g><g transform="translate(88 86) scale(0.52)"><path d="M-25 7c-9 0-10-10-2-12 1-8 9-11 15-7 4-11 21-10 24 2 9-3 17 2 17 9 0 5-4 8-11 8Z" fill="#fff9ed" stroke="#aa9479"/><path d="M-23 13h11m7 0h8" fill="none" stroke="#b8a78d" stroke-width="1.2"/></g><path d="M95 41h8m-4 -4v8" fill="none" stroke="#baa180" stroke-width="1.45"/><path d="M22 86h26" fill="none" stroke="#ac9473" stroke-width="1.3" stroke-dasharray="2 4"/>
+  </g>
+</svg>

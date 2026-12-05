@@ -54,8 +54,58 @@ function sampleSolid(engine,vertices,triangles,resolution){
   return engine.Manifold.levelSet(sample,{min:start,max:end},step);
 }
 
+// Keep the full landmark mesh connected to its datum, including narrow
+// antennas. An isolated positive shell above the datum needs its own print
+// support and cannot be resolved when its footprint is below the nozzle width.
+export function pruneLandmarkFragments(mesh,minWidth){
+  const {v,t}=mesh;
+  const parents=Uint32Array.from({length:v.length},(_,i)=>i);
+  function root(i){
+    while(parents[i]!==i){parents[i]=parents[parents[i]];i=parents[i];}
+    return i;
+  }
+  for(const [a,b,c] of t){
+    const r=root(a);
+    parents[root(b)]=r;
+    parents[root(c)]=r;
+  }
+  const components=new Map();
+  for(const face of t){
+    const r=root(face[0]);
+    if(!components.has(r))components.set(r,[]);
+    components.get(r).push(face);
+  }
+  if(components.size<2)return mesh;
+  const datum=v.reduce((z,point)=>Math.min(z,point[2]),Infinity);
+  for(const [r,faces] of components){
+    let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity,lowest=Infinity;
+    for(const face of faces)for(const id of face){
+      const [x,y,z]=v[id];
+      left=Math.min(left,x);top=Math.min(top,y);
+      right=Math.max(right,x);bottom=Math.max(bottom,y);lowest=Math.min(lowest,z);
+    }
+    if(lowest<=datum+.001||Math.min(right-left,bottom-top)>=minWidth)continue;
+    // An inward-facing shell is a cavity. Filtering it would fill a void
+    // in the actual landmark, so remove only positive islands.
+    let volume=0;
+    for(const [a,b,c] of faces){
+      const [ax,ay,az]=v[a], [bx,by,bz]=v[b], [cx,cy,cz]=v[c];
+      const x=bx-left,y=by-top,z=bz-lowest,u=cx-left,w=cy-top,h=cz-lowest;
+      volume+=(ax-left)*(y*h-z*w)+(ay-top)*(z*u-x*h)+(az-lowest)*(x*w-y*u);
+    }
+    if(volume>1e-10)components.delete(r);
+  }
+  const faces=t.filter(face=>components.has(root(face[0])));
+  if(faces.length===t.length)return mesh;
+  const vertices=[],ids=new Map();
+  return {v:vertices,t:faces.map(face=>face.map(id=>{
+    if(!ids.has(id))ids.set(id,vertices.push(v[id])-1);
+    return ids.get(id);
+  }))};
+}
+
 export function printableLandmark(engine,v,t,maxTriangles){
-  let solid,simplified;
+  let solid,joined,simplified;
   try{
     let reconstructed=false;
     try{
@@ -74,18 +124,32 @@ export function printableLandmark(engine,v,t,maxTriangles){
       reconstructed=true;
     }
     if(solid.status()!=='NoError'||!(solid.volume()>0))throw new Error('The landmark could not be made into a closed solid');
-    if(!reconstructed&&solid.numTri()<=maxTriangles)return {v,t,reconstructed};
-    const {min,max}=solid.boundingBox(),span=Math.max(...max.map((n,i)=>n-min[i]));
-    for(const factor of [.001,.0025,.005,.008,.012]){
-      simplified?.delete();
-      simplified=undefined;
-      simplified=solid.simplify(span*factor);
-      if(simplified.numTri()<=maxTriangles)break;
+    // A GLB can contain several closed shells that overlap or meet at a
+    // shared face. A valid mesh can still contain these internal boundaries.
+    // Unite the shells before placement so the slicer sees their connection.
+    const components=solid.decompose();
+    try{
+      if(components.length>1){
+        joined=engine.Manifold.union(components);
+        if(joined.status()!=='NoError'||!(joined.volume()>0))throw new Error('The landmark shells could not be joined');
+      }
+    }finally{for(const component of components)component.delete();}
+    let prepared=joined??solid;
+    if(!reconstructed&&!joined&&prepared.numTri()<=maxTriangles)return {v,t,reconstructed};
+    if(reconstructed||prepared.numTri()>maxTriangles){
+      const {min,max}=prepared.boundingBox(),span=Math.max(...max.map((n,i)=>n-min[i]));
+      for(const factor of [.001,.0025,.005,.008,.012]){
+        simplified?.delete();
+        simplified=undefined;
+        simplified=prepared.simplify(span*factor);
+        if(simplified.numTri()<=maxTriangles)break;
+      }
+      if(simplified.numTri()>maxTriangles||simplified.status()!=='NoError'||!(simplified.volume()>0))throw new Error('Landmark exceeds the printable detail budget');
+      prepared=simplified;
     }
-    if(simplified.numTri()>maxTriangles||simplified.status()!=='NoError'||!(simplified.volume()>0))throw new Error('Landmark exceeds the printable detail budget');
-    const mesh=simplified.getMesh(),vertices=[],triangles=[];
+    const mesh=prepared.getMesh(),vertices=[],triangles=[];
     for(let i=0;i<mesh.vertProperties.length;i+=mesh.numProp)vertices.push(Array.from(mesh.vertProperties.subarray(i,i+3)));
     for(let i=0;i<mesh.triVerts.length;i+=3)triangles.push(Array.from(mesh.triVerts.subarray(i,i+3)));
     return {v:vertices,t:triangles,reconstructed};
-  }finally{simplified?.delete();solid?.delete();}
+  }finally{simplified?.delete();joined?.delete();solid?.delete();}
 }

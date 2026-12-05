@@ -1,4 +1,14 @@
-# Topomapper 0.7.2
+# Topomapper 0.7.3
+
+- City previews reuse completed map tiles across mirrors and retries. When a provider stalls, the available layers can still be previewed and exported. Continue loading original buildings to fill missing districts.
+- The 2D preview and vector exports share prepared artwork. Dense city maps retain building footprints across the selection, and lakes, islands and river outlines have dedicated geometry checks.
+- Printable maps reuse prepared mesh data for the preview and downloads. The 3MF keeps named parts and the selected PLA colors. The user guide explains printer setup, checking filament toolpaths and leaving room for the prime tower.
+- The editor has illustrated format cards, a loading animation with a pause control and an integrated beginner guide for print, laser and plotter workflows.
+
+- Every export identifies the Topomapper generator in nonprinting file data. The notice carries no personal identifier and adds nothing to the map artwork or print geometry.
+- The editor links to the noncommercial use terms throughout the workflow. The Alpine Bend logo now shows a village church and cottage beside a river, with a craggy alpine ridge and layers of earth beneath the meadow.
+
+## Topomapper 0.7.2
 
 - **Noncommercial use.** You can make maps for yourself, share free hobby projects and give prints as gifts. Using this version for paid commissions or selling maps, files or physical prints made with it requires prior written permission from the maintainer. The editor links to the terms at area selection and download.
 - **Alpine Bend is the official logo.** Its mountain, village and river appear in the editor header, browser tab and GitHub README.

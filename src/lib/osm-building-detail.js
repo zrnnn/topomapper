@@ -1,10 +1,16 @@
 import polygonClipping from 'polygon-clipping';
+import {MIN_DETAIL_MM} from './area-plan.js';
 import {loadCityTiles} from './city-tiles.js';
 import {latitudeY} from './terrain.js';
 import {footprintBounds} from './footprint-index.js';
 import {footprintArea,prepareBuildingLod,limitCityFootprints} from './buildings.js';
 import {parseMapStage} from './map-parser.js';
 import {MIN_PRINT_WIDTH_MM} from './print-detail.js';
+import {mapFailure} from './data-budget.js';
+
+const REFERENCE_BATCH_SIZE=80;
+const MAX_REFERENCE_BATCHES=3;
+const MAX_REFERENCE_ATTEMPTS=3*MAX_REFERENCE_BATCHES;
 
 export function focusedBuildingTiles(state,buildings){
   const {sw,ne}=state.renderBbox,z=14,n=2**z;
@@ -40,12 +46,19 @@ function referenceQuery(ids){
   return `[out:json][maxsize:33554432][timeout:18];(${clauses});out geom;`;
 }
 
-export async function loadExactCityBuildings(state,buildings,{lookup,loadTiles=loadCityTiles,signal,budget,verify=true,progress=()=>{}}){
+export async function loadExactCityBuildings(state,buildings,{lookup,loadTiles=loadCityTiles,signal,budget,verify=true,previous,providerScope,sourceHealth,pending:pendingTiles,progress=()=>{}}){
+  const signature=JSON.stringify([state.renderBbox,state.wMm,state.hMm,state.shape,state.mapFeatures.buildings.minArea,providerScope]);
+  const checkedIds=new Set(previous?.signature===signature?previous.checked:[]);
+  const coverage=()=>({signature,checked:[...checkedIds]});
   const targetTiles=focusedBuildingTiles(state,buildings);
-  const known=new Set(buildings.filter(b=>b.landmarkModel||b.detailSource==='osm').map(b=>b.id));
+  const known=new Set([...checkedIds,...buildings.filter(b=>b.landmarkModel||b.detailSource==='osm').map(b=>b.id)]);
   if(!targetTiles.length)return {footprints:[]};
   progress(`Finding OpenStreetMap references in ${targetTiles.length} focused building tiles`);
-  const tiles=await loadTiles(state,{cityBuildings:true,targetTiles,signal,budget,progress});
+  // Footprints smaller than an extrusion can still contribute real geometry
+  // to a printable group. Apply the finished-print threshold to fallback roofs.
+  const minArea=Math.min(state.mapFeatures.buildings.minArea,MIN_DETAIL_MM**2);
+  const referenceState={...state,mapFeatures:{...state.mapFeatures,buildings:{...state.mapFeatures.buildings,minArea}}};
+  const tiles=await loadTiles(verify?referenceState:state,{cityBuildings:true,targetTiles,signal,budget,sourceHealth,pending:pendingTiles,progress});
   // Retain printable footprints even if the OSM lookup is capped or the tile
   // has no original ID. These tiles are already in memory for the ID check.
   const vectors=limitCityFootprints(prepareBuildingLod(tiles.data.buildings.filter(b=>!b.hide3d),{
@@ -55,21 +68,30 @@ export async function loadExactCityBuildings(state,buildings,{lookup,loadTiles=l
   const surveyedTiles=targetTiles.filter((_,i)=>!missed.has(i) && i<(tiles.coverage?.next??targetTiles.length));
   if(!verify)return {footprints:[],vectors,source:tiles.source,surveyedTiles};
   const candidates=prepareBuildingLod(tiles.data.buildings.filter(b=>b.osmRef&&!known.has(b.osmRef)&&!b.hide3d),{
-    minArea:state.mapFeatures.buildings.minArea,minDimension:MIN_PRINT_WIDTH_MM,tolerance:0,maxBuildings:240
+    minArea,minDimension:MIN_DETAIL_MM,tolerance:0,maxBuildings:Infinity
   }).buildings;
   const byId=new Map();
   for(const candidate of candidates)if(!byId.has(candidate.osmRef)&&/^(?:way|relation)\/[1-9]\d{0,13}$/.test(candidate.osmRef)){
     byId.set(candidate.osmRef,candidate);
   }
-  const ids=[...byId.keys()],footprints=[],failures=[];
+  // Deduplicate before applying the limit, and distribute the bounded
+  // lookup across occupied districts while keeping prominent features first.
+  const ids=limitCityFootprints([...byId.values()],Infinity,REFERENCE_BATCH_SIZE*MAX_REFERENCE_BATCHES,state)
+    .map(candidate=>candidate.osmRef);
+  const pending=[],footprints=[],failures=[];
+  for(let i=0;i<ids.length;i+=REFERENCE_BATCH_SIZE)pending.push(ids.slice(i,i+REFERENCE_BATCH_SIZE));
   if(tiles.coverage?.done<tiles.coverage?.total){
     failures.push(`Only ${tiles.coverage.done}/${tiles.coverage.total} focused tiles were available. Retry to check the remaining building references.`);
   }
-  for(let i=0;i<ids.length&&!signal.aborted;i+=80){
-    const batch=ids.slice(i,i+80);
-    progress(`Verifying ${batch.length} mapped building references · batch ${1+i/80} of ${Math.ceil(ids.length/80)}`);
+  let attempts=0,checked=0;
+  while(pending.length&&!signal.aborted&&attempts<MAX_REFERENCE_ATTEMPTS){
+    const batch=pending.shift();
+    attempts++;
+    progress(`Verifying ${batch.length} mapped building references · ${checked} of ${ids.length} checked`);
     try{
-      const response=await lookup(referenceQuery(batch),signal,progress,{timeoutMs:24000,firstResponseMs:7500,maxBytes:768*1024,retryTransient:i===0});
+      const response=await lookup(referenceQuery(batch),signal,progress,{timeoutMs:24000,firstResponseMs:7500,maxBytes:768*1024,retryTransient:attempts===1});
+      checked+=batch.length;
+      for(const id of batch)checkedIds.add(id);
       for(const raw of parseMapStage(response.elements,state,'buildings').buildings){
         const candidate=byId.get(raw.id);
         if(!candidate)continue;
@@ -79,7 +101,19 @@ export async function loadExactCityBuildings(state,buildings,{lookup,loadTiles=l
           if(area>=candidate.footprint*.6)footprints.push({...raw,detailSource:'osm'});
         }catch{ /* Keep the vector footprint if the original cannot be matched. */ }
       }
-    }catch(error){failures.push(error.message);break;}
+    }catch(error){
+      const oversized=mapFailure(error)==='size'||error.queryTimedOut||error.splitRecommended===true;
+      if(!signal.aborted&&oversized&&error.splitRecommended!==false&&batch.length>1){
+        const mid=Math.ceil(batch.length/2);
+        pending.push(batch.slice(0,mid),batch.slice(mid));
+        continue;
+      }
+      failures.push(error.message);
+      if(!oversized||error.splitRecommended===false)break;
+    }
   }
-  return {footprints,vectors,source:tiles.source,surveyedTiles,warning:signal.aborted?'The mapped building reference check reached its time limit.':failures[0]};
+  const remaining=byId.size-checked;
+  if(remaining&&!failures.length&&!signal.aborted)failures.push(`${remaining.toLocaleString()} mapped building references remain. Continue loading original buildings to check them.`);
+  return {footprints,vectors,source:tiles.source,surveyedTiles,coverage:coverage(),
+    warning:signal.aborted?'The mapped building reference check reached its time limit.':failures[0]};
 }

@@ -1,10 +1,10 @@
-const workNames={terrain:'Elevation loading',map:'Map layer loading','model-preview':'3D preview',model:'Printable model preparation','model-export':'Model file creation'};
+const workNames={terrain:'Elevation loading',map:'Map layer loading',drawing:'2D artwork preparation','drawing-relief':'Shaded relief','drawing-dxf':'DXF encoding','drawing-png':'PNG rendering','model-preview':'3D preview','model-display':'3D display buffers',model:'Printable model preparation','model-export':'Model file creation'};
 const idle=new Map();
 export function disposeWorkers(){for(const {worker,timer} of idle.values()){clearTimeout(timer);worker.terminate();}idle.clear();}
-export function runWorker(type, payload, {signal,progress=()=>{},timeoutMs=180000,reuse=true}={}) {
+export function runWorker(type, payload, {signal,progress=()=>{},timeoutMs=180000,reuse=true,transfer=[]}={}) {
   return new Promise((resolve,reject)=>{
     if(signal?.aborted) { reject(new DOMException('Cancelled','AbortError'));return; }
-    const lane=type.startsWith('model')?'model':type;
+    const lane=type.startsWith('model')?'model':type.startsWith('drawing')?'drawing':type;
     const parked=idle.get(lane);if(parked){clearTimeout(parked.timer);idle.delete(lane);}
     const worker=parked?.worker||new Worker(new URL('./terrain.worker.js',import.meta.url),{type:'module'});
     const work=workNames[type]||'Background processing';
@@ -40,6 +40,6 @@ export function runWorker(type, payload, {signal,progress=()=>{},timeoutMs=18000
     };
     worker.onerror=event=>finish(new Error(`${work} worker failed${event?.message?': '+event.message:'. The browser stopped the background task.'}`));
     worker.onmessageerror=()=>finish(new Error(`${work} returned data the browser could not read.`));
-    try { worker.postMessage({type,payload}); } catch(error) { finish(error); }
+    try { worker.postMessage({type,payload},transfer); } catch(error) { finish(error); }
   });
 }

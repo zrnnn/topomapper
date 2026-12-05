@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Topomapper illustration library</title>
+<style>
+:root {color-scheme:light;--ink:#383228;--muted:#66594b;--stroke:#ded1bc}
+* {box-sizing:border-box}
+body {margin:0;background:#f7f3eb;color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main {width:min(1200px,100% - 36px);margin:0 auto 60px}
+header {display:grid;grid-template-columns:1fr minmax(180px,30%);align-items:center;margin:20px 0 18px;padding:25px clamp(18px,4vw,48px);background:#efe5d2;border:1px solid var(--stroke);border-radius:26px}
+header img {width:min(100%,230px);height:auto;justify-self:end}
+h1,h2,h3,p {margin:0}
+h1 {font:600 clamp(2.25rem,6.5vw,4.7rem)/.98 Georgia,serif;letter-spacing:-.055em;max-width:9ch}
+header p {margin-top:16px;color:var(--muted);max-width:44ch}
+nav {display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 26px}
+a {color:inherit}
+nav a,.label a {display:inline-block;background:#fffbf3;border:1px solid var(--stroke);border-radius:30px;text-decoration:none;padding:6px 12px;font-size:.81rem}
+a:hover,a:focus-visible {background:#e5e9d8;outline-offset:3px}
+section {margin:28px 0 38px;scroll-margin-top:16px}
+h2 {font:600 1.65rem Georgia,serif;letter-spacing:-.02em;margin:0 0 10px 2px}
+.cards {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr));gap:10px}
+.scenes .cards {grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr))}
+.card {display:flex;flex-direction:column;border:1px solid var(--stroke);border-radius:18px;background:#fffbf4;overflow:hidden}
+.card img {display:block;align-self:center;width:min(100%,145px);height:auto;aspect-ratio:1}
+.scenes .card img {width:min(100%,230px)}
+.label {padding:0 12px 12px;display:grid;gap:6px;flex:1;align-content:start}
+.label h3 {font-size:.96rem}
+.label p {color:var(--muted);font-size:.78rem;line-height:1.35}
+.label a {justify-self:start;margin-top:3px}
+@media(max-width:500px) {header {grid-template-columns:1fr 32%;padding:16px}main {width:calc(100% - 20px)}header p {font-size:.84rem}.cards {grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div><h1>Topomapper illustrations</h1><p>Sketch-style landforms, water, buildings and map tools. Download each illustration as an editable SVG.</p></div>
+<img src="svg/little-world.svg" alt="" width="300" height="300">
+</header>
+<nav aria-label="Illustration categories"><a href="#landforms">Landforms</a><a href="#water">Water</a><a href="#nature">Nature</a><a href="#built-features">Built features</a><a href="#map-and-print">Map and print</a><a href="#scenes">Scenes</a><a href="#workflow">Workflow symbols</a></nav>
+<section class="" id="landforms"><h2>Landforms</h2><div class="cards"><article class="card">
+  <img src="svg/terrain-tile.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Terrain tile</h3><p>A grass-topped cutaway with visible soil layers.</p><a href="svg/terrain-tile.svg" download aria-label="Download Terrain tile SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/alpine-peak.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Alpine peak</h3><p>A steep snow-capped peak with a layer of rock below.</p><a href="svg/alpine-peak.svg" download aria-label="Download Alpine peak SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/rolling-hills.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Rolling hills</h3><p>Two rounded hills marked with short contour lines.</p><a href="svg/rolling-hills.svg" download aria-label="Download Rolling hills SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/canyon.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Canyon</h3><p>A terracotta plateau split open by a winding channel.</p><a href="svg/canyon.svg" download aria-label="Download Canyon SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/contour-map.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Contour lines</h3><p>Nested topo lines on a folded cream map sheet.</p><a href="svg/contour-map.svg" download aria-label="Download Contour lines SVG">SVG ↓</a></div>
+</article></div></section><section class="" id="water"><h2>Water</h2><div class="cards"><article class="card">
+  <img src="svg/raindrop.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Raindrop</h3><p>The little blue drop from the loading animation, with ripple rings.</p><a href="svg/raindrop.svg" download aria-label="Download Raindrop SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/lake-island.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Lake with island</h3><p>A blue lake with a grassy island and hand-drawn ripples.</p><a href="svg/lake-island.svg" download aria-label="Download Lake with island SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/river-bend.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>River bend</h3><p>A winding river laid into a grassy terrain tile.</p><a href="svg/river-bend.svg" download aria-label="Download River bend SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/coastline.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Coast and islands</h3><p>A sandy shore that curves into the sea.</p><a href="svg/coastline.svg" download aria-label="Download Coast and islands SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/waterfall.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Waterfall</h3><p>A blue stream spilling over layers of exposed rock.</p><a href="svg/waterfall.svg" download aria-label="Download Waterfall SVG">SVG ↓</a></div>
+</article></div></section><section class="" id="nature"><h2>Nature</h2><div class="cards"><article class="card">
+  <img src="svg/broadleaf-tree.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Broadleaf tree</h3><p>The round-canopied tree from the loading animation.</p><a href="svg/broadleaf-tree.svg" download aria-label="Download Broadleaf tree SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/pine-tree.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Pine tree</h3><p>A tall evergreen in sage and moss greens.</p><a href="svg/pine-tree.svg" download aria-label="Download Pine tree SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/woodland.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Woodland</h3><p>A small group of mixed trees on a grassy tile.</p><a href="svg/woodland.svg" download aria-label="Download Woodland SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/sprout.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Sprout</h3><p>Two young leaves growing from a cutaway of soil.</p><a href="svg/sprout.svg" download aria-label="Download Sprout SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/cloud.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Cloud</h3><p>A cream sketch cloud with a few drifting marks.</p><a href="svg/cloud.svg" download aria-label="Download Cloud SVG">SVG ↓</a></div>
+</article></div></section><section class="" id="built-features"><h2>Built features</h2><div class="cards"><article class="card">
+  <img src="svg/cottage.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Cottage</h3><p>The terracotta-roofed cottage from the loading animation.</p><a href="svg/cottage.svg" download aria-label="Download Cottage SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/townhouses.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Townhouses</h3><p>Three attached homes stepping along a neighborhood street.</p><a href="svg/townhouses.svg" download aria-label="Download Townhouses SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/city-skyline.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>City skyline</h3><p>A group of towers with shaded façades and lit windows.</p><a href="svg/city-skyline.svg" download aria-label="Download City skyline SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/stone-bridge.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Stone bridge</h3><p>A small arch bridge crossing a blue river.</p><a href="svg/stone-bridge.svg" download aria-label="Download Stone bridge SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/clock-tower.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Clock tower</h3><p>A modeled landmark with a pale clock face and a terracotta spire.</p><a href="svg/clock-tower.svg" download aria-label="Download Clock tower SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/road.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Road</h3><p>An ochre road with a dashed centerline across a slope.</p><a href="svg/road.svg" download aria-label="Download Road SVG">SVG ↓</a></div>
+</article></div></section><section class="" id="map-and-print"><h2>Map and print</h2><div class="cards"><article class="card">
+  <img src="svg/folded-map.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Folded map</h3><p>A pocket map with contour lines and a sketched route.</p><a href="svg/folded-map.svg" download aria-label="Download Folded map SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/location-pin.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Location pin</h3><p>A terracotta pin set above a gridded map tile.</p><a href="svg/location-pin.svg" download aria-label="Download Location pin SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/selection-frame.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Area selection</h3><p>A dashed crop frame with four corner handles.</p><a href="svg/selection-frame.svg" download aria-label="Download Area selection SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/layer-stack.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Layer stack</h3><p>Three offset sheets for terrain, water and artwork.</p><a href="svg/layer-stack.svg" download aria-label="Download Layer stack SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/filament-spool.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>PLA filament spool</h3><p>A muted sage spool with the filament curling away.</p><a href="svg/filament-spool.svg" download aria-label="Download PLA filament spool SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/printed-relief.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Printed relief</h3><p>A small layered mountain print on a lilac build plate.</p><a href="svg/printed-relief.svg" download aria-label="Download Printed relief SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/download-tray.svg" alt="" width="128" height="128" loading="lazy">
+  <div class="label"><h3>Download</h3><p>A clay arrow lowering a map into a cream tray.</p><a href="svg/download-tray.svg" download aria-label="Download Download SVG">SVG ↓</a></div>
+</article></div></section><section class="scenes" id="scenes"><h2>Scenes</h2><div class="cards"><article class="card">
+  <img src="svg/little-world.svg" alt="" width="300" height="300" loading="lazy">
+  <div class="label"><h3>Little world</h3><p>The loading-screen village brought together as a still illustration.</p><a href="svg/little-world.svg" download aria-label="Download Little world SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/alpine-lake.svg" alt="" width="300" height="300" loading="lazy">
+  <div class="label"><h3>Alpine lake</h3><p>Snowy peaks, a high lake, pines and a cabin.</p><a href="svg/alpine-lake.svg" download aria-label="Download Alpine lake SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/river-city.svg" alt="" width="300" height="300" loading="lazy">
+  <div class="label"><h3>River city</h3><p>A riverfront district with towers, terraces and a bridge.</p><a href="svg/river-city.svg" download aria-label="Download River city SVG">SVG ↓</a></div>
+</article><article class="card">
+  <img src="svg/coastal-village.svg" alt="" width="300" height="300" loading="lazy">
+  <div class="label"><h3>Coastal village</h3><p>A cluster of seaside cottages overlooking an island and calm water.</p><a href="svg/coastal-village.svg" download aria-label="Download Coastal village SVG">SVG ↓</a></div>
+</article></div></section>
+<section id="workflow"><h2>Workflow symbols</h2><div class="card"><img src="workflow.svg" alt="Area, format, layers, preview and export" width="320" height="64" loading="lazy" style="width:min(90%,320px);height:auto;aspect-ratio:5;margin:18px"><div class="label"><a href="workflow.svg" download>Download the five symbols as SVG</a></div></div></section>
+</main>
+</body>
+</html>

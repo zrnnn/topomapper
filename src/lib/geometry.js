@@ -89,12 +89,12 @@ export function createGeometry(state) {
     }
 
 
-    function getContourSegments(level, widthMm, heightMm) {
-      if(!state.terrainData) return [];
+    function getContourSegmentGroups(levels, widthMm, heightMm) {
+      const groups=levels.map(()=>[]);
+      if(!state.terrainData||!levels.length)return groups;
       const T = state.terrainData;
       const rows = T.rows;
       const cols = T.cols;
-      const segments = [];
       const xScale = widthMm / (cols - 1);
       const yScale = heightMm / (rows - 1);
       const safeRatio = (num, den) => {
@@ -104,7 +104,7 @@ export function createGeometry(state) {
         return Math.max(0, Math.min(1, t));
       };
 
-      const edgePoint = (edge, r, c, h00, h10, h11, h01) => {
+      const edgePoint = (edge, level, r, c, h00, h10, h11, h01) => {
         const x = c * xScale;
         const y = r * yScale;
         if(edge === 0) {
@@ -148,29 +148,33 @@ export function createGeometry(state) {
           const h10 = T.h[r*cols + c + 1];
           const h01 = T.h[(r+1)*cols + c];
           const h11 = T.h[(r+1)*cols + c + 1];
-          const tl = h00 >= level;
-          const tr = h10 >= level;
-          const br = h11 >= level;
-          const bl = h01 >= level;
-          const idx = (tl<<3) | (tr<<2) | (br<<1) | bl;
-          if(idx === 0 || idx === 15) continue;
-          const cellCenter = (h00 + h10 + h11 + h01) / 4;
-          let pairs = table[idx];
-          if(pairs === 'amb') {
-            if(cellCenter >= level) {
-              pairs = idx === 5 ? [[0,1],[2,3]] : [[0,3],[1,2]];
-            } else {
-              pairs = idx === 5 ? [[0,3],[1,2]] : [[0,1],[2,3]];
+          const low=Math.min(h00,h10,h11,h01),high=Math.max(h00,h10,h11,h01);
+          if(high<levels[0]||low>=levels.at(-1)||low===high)continue;
+          // Traverse the terrain once per batch. Only emit for levels that
+          // cross this cell, preserving row order within each contour.
+          let first=0,last=levels.length;
+          while(first<last){
+            const middle=(first+last)>>1;
+            if(levels[middle]<=low)first=middle+1;
+            else last=middle;
+          }
+          for(let index=first;index<levels.length&&levels[index]<=high;index++){
+            const level=levels[index];
+            const tl=h00>=level,tr=h10>=level,br=h11>=level,bl=h01>=level;
+            const key=(tl<<3)|(tr<<2)|(br<<1)|bl;
+            let pairs=table[key];
+            if(pairs==='amb'){
+              const centre=(h00+h10+h11+h01)/4;
+              pairs=(centre>=level)===(key===5)?[[0,1],[2,3]]:[[0,3],[1,2]];
+            }
+            for(const [a,b] of pairs){
+              groups[index].push([edgePoint(a,level,r,c,h00,h10,h11,h01),
+                edgePoint(b,level,r,c,h00,h10,h11,h01)]);
             }
           }
-          pairs.forEach(pair => {
-            const p1 = edgePoint(pair[0], r, c, h00, h10, h11, h01);
-            const p2 = edgePoint(pair[1], r, c, h00, h10, h11, h01);
-            segments.push([p1, p2]);
-          });
         }
       }
-      return segments;
+      return groups;
     }
 
     function buildPolylines(segments, precision = 2) {
@@ -446,11 +450,15 @@ export function createGeometry(state) {
     };
 
 
-    function smoothPass(data, rows, cols) {
+    function smoothPass(data, rows, cols, preserveGrade=false) {
       const out = new Float32Array(data.length);
       for(let r=0; r<rows; r++) for(let c=0; c<cols; c++) {
         let sum=0, wSum=0;
-        for(let rr=r-1; rr<=r+1; rr++) for(let cc=c-1; cc<=c+1; cc++) {
+        // On a printed rim use symmetric neighbors along the edge. A
+        // one-sided average would lift or lower the end of a uniform slope.
+        const ry=preserveGrade&&(r===0||r===rows-1)?0:1;
+        const rx=preserveGrade&&(c===0||c===cols-1)?0:1;
+        for(let rr=r-ry; rr<=r+ry; rr++) for(let cc=c-rx; cc<=c+rx; cc++) {
           if(rr>=0 && rr<rows && cc>=0 && cc<cols) {
             const w = (rr===r && cc===c) ? 8 : 1; sum+=data[rr*cols+cc]*w; wSum+=w;
           }
@@ -461,5 +469,5 @@ export function createGeometry(state) {
     }
 
 
-return { getZInterpolated, isInShape, getContourLineCount, getContourLevels, getShapeHeightRange, getContourSegments, buildPolylines, smoothPolyline, getShapePathD, polygonArea, getClipPolygon, clipCanvasToShape, clipPolygon, clipSegmentToConvex, clipPolylineToPolygon, ensureClosed, smoothPass };
+return { getZInterpolated, isInShape, getContourLineCount, getContourLevels, getShapeHeightRange, getContourSegmentGroups, buildPolylines, smoothPolyline, getShapePathD, polygonArea, getClipPolygon, clipCanvasToShape, clipPolygon, clipSegmentToConvex, clipPolylineToPolygon, ensureClosed, smoothPass };
 }

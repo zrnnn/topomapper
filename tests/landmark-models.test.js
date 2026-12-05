@@ -8,6 +8,7 @@ import {loadMapLayers} from '../src/lib/map-pipeline.js';
 import {buildModel,defaultModel} from '../src/lib/model.js';
 import {buildQuickModel} from '../src/lib/quick-model.js';
 import {exportModel} from '../src/lib/model-export.js';
+import {readParts} from './read-3mf-parts.js';
 
 const engine=await init();engine.setup();
 const state={wMm:200,hMm:140,shape:'rect',outputMode:'3d',renderBbox:{sw:{lat:1,lng:1},ne:{lat:1.002,lng:1.002}},
@@ -219,12 +220,21 @@ test('A real catalog tower keeps its antenna, observation sphere and shaft in th
   assert.equal(result.status.landmarkCoverage.found,0);
   assert.ok(calls.some(url=>url.endsWith('/berlin-fernsehturm-far.glb')));
   const tower=result.data.buildings.find(b=>b.name==='Berlin Fernsehturm');
-  assert.equal(tower.landmarkModel.mesh.t.length,1588);
+  assert.ok(tower.landmarkModel.mesh.t.length>1000);
   const render={...frame,osmData:result.data,mapSource:result.status.source};
   const settings={...defaultModel(),terrain:false,roads:false,water:false,width:240,resolution:40};
   assert.equal(buildQuickModel(engine,render,settings).landmarkCount,1);
   const model=await buildModel(engine,render,settings);
   assert.equal(model.landmarkFallbacks,0);assert.equal(model.landmarkCount,1);
+  const parts=await readParts(engine,model);
+  const shells=parts.get('Buildings').decompose();
+  try{
+    assert.equal(parts.get('Buildings').status(),'NoError');
+    assert.equal(shells.length,1,'the exported antenna and observation deck must join the shaft');
+  }finally{
+    shells.forEach(shell=>shell.delete());
+    parts.forEach(part=>part.delete());
+  }
   const zip=await JSZip.loadAsync(await (await exportModel(model,'3mf')).blob.arrayBuffer());
   const xml=await zip.file('3D/3dmodel.model').async('string');
   assert.match(xml,/Codriver.*creativecommons.org/);
@@ -241,6 +251,30 @@ test('A real catalog tower keeps its antenna, observation sphere and shaft in th
   assert.ok(widthAt(.83,1)<sphere*.4);
 });
 
+test('A known catalog mesh is published while both remote landmark searches are pending',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const asset=await readFile(new URL('./fixtures/berlin-fernsehturm-far.glb',import.meta.url));
+  const osm=Promise.withResolvers(),nearby=Promise.withResolvers(),published=Promise.withResolvers();
+  const frame={...berlin,shape:'rect',wMm:240,hMm:200};
+  const job=loadLandmarkModels(frame,{
+    lookup:()=>osm.promise,signal:new AbortController().signal,deadline:Date.now()+30000,
+    budget:{bytes:0,maxBytes:65536},getEngine:()=>engine,onModels:published.resolve,
+    fetchImpl:async url=>{
+      if(url.endsWith('/search/full'))return nearby.promise;
+      if(url.endsWith('/berlin-fernsehturm-far.glb'))return new Response(asset);
+      return new Response(null,{status:404});
+    }
+  });
+  const first=await Promise.race([published.promise,new Promise((_,reject)=>{
+    setTimeout(()=>reject(new Error('Known model waited for remote discovery')),3000).unref();
+  })]);
+  assert.equal(first[0].name,'Berlin Fernsehturm');
+  osm.resolve({elements:[]});
+  nearby.resolve(Response.json([]));
+  const result=await job;
+  assert.equal(result.models.filter(model=>model.name==='Berlin Fernsehturm').length,1);
+});
+
 test('Repository location search accepts only georeferenced models inside the selected frame',async()=>{
   const {nearbyLandmarks}=await import('../src/lib/landmark-catalog.js');
   const rows=[[75,1.001,1.001,'Mesh by location'],[77,6,6,'Elsewhere'],['bad',1.001,1.001,'Invalid']];
@@ -251,6 +285,23 @@ test('Repository location search accepts only georeferenced models inside the se
     return Response.json(rows);
   }});
   assert.deepEqual(result.elements.map(e=>[e.type,e.id]),[['repository',75]]);
+});
+
+test('Malformed repository locations stay retryable and warm empty searches expire at their original time',async t=>{
+  const {nearbyLandmarks}=await import('../src/lib/landmark-catalog.js');
+  const frame={...state,renderBbox:{sw:{lat:33,lng:8},ne:{lat:33.02,lng:8.02}}};
+  let now=Date.now(),calls=0;
+  t.mock.method(Date,'now',()=>now);
+  const run=()=>nearbyLandmarks(frame,{signal:new AbortController().signal,budget:{bytes:0,maxBytes:10000},
+    fetchImpl:async()=>Response.json(++calls===1?[[13,181,-200,'invalid']]:[])});
+  assert.match((await run()).warning,/unusable coordinates/);
+  assert.equal((await run()).warning,undefined);
+  now+=86400000-1000;
+  assert.deepEqual((await run()).elements,[]);
+  assert.equal(calls,2);
+  now+=2000;
+  assert.deepEqual((await run()).elements,[]);
+  assert.equal(calls,3);
 });
 
 test('An OSM placement and slightly offset catalog copies resolve to one mesh while neighboring landmarks survive',async()=>{

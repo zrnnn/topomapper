@@ -5,9 +5,9 @@ import {footprintBounds,footprintIndex} from './footprint-index.js';
 // before drawing transparent fills or writing closed outlines for CAD.
 export function stitchTileWater(records,{shorelinesOnly=false}={}){
   if(records.length<2)return records;
+  if(shorelinesOnly)return stitchGroup(records,{});
   const pointCount=records.reduce((n,record)=>n+record.polygons.reduce((sum,p)=>sum+p.reduce((m,ring)=>m+ring.length,0),0),0);
   if(pointCount>35000)return records;
-  if(shorelinesOnly)return stitchGroup(records,{});
   const groups=new Map();
   for(const r of records){
     const profile=r.waterProfile==='flowing'?'flowing':r.waterLevelM;
@@ -37,7 +37,14 @@ function stitchGroup(records,properties){
   if(records.length<=1)return records;
   const snap=n=>Math.round(n*10000)/10000;
   try{
-    const pieces=records.map(record=>record.polygons.map(p=>p.map(ring=>ring.map(point=>point.map(snap)))));
+    let pieces=records.map(record=>record.polygons.map(p=>p.map(ring=>ring.map(point=>point.map(snap)))));
+    // Remove shared boundaries in small groups before combining a long
+    // connected shoreline. Large city outlines can contain thousands of tiles.
+    while(pieces.length>64){
+      const merged=[];
+      for(let start=0;start<pieces.length;start+=64)merged.push(polygonClipping.union(...pieces.slice(start,start+64)));
+      pieces=merged;
+    }
     const merged=polygonClipping.union(...pieces);
     return merged.length?merged.map(polygon=>({polygons:[polygon],...properties})):records;
   }catch{return records;}

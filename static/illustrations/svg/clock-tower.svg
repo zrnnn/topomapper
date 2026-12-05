@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Clock tower</title>
+  <desc>A modeled landmark with a pale clock face and a terracotta spire.</desc>
+  <g fill="none" stroke="#554738" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(0 8) scale(1)"><ellipse cx="64" cy="103" rx="43" ry="6" fill="#9b795a" stroke="none" opacity=".18"/><path d="M14 68v11q0 3 6 6l37 19q6 3 12 0l38-21q6-3 6-7V64L63 88Z" fill="#cb9d77"/><path d="M63 93v13q3 0 6-2l38-21q6-3 6-7V64Z" fill="#b98364" stroke="none"/><path d="M14 67q0-2 6-5l37-21q6-3 12 0l39 20q10 5 0 11L69 94q-6 3-12 0L19 75q-6-3-5-8Z" fill="#d6d3ac"/><path d="M20 78l17 9m7 4 14 7m17-1 15-8m6-4 9-5" fill="none" stroke="#a57053" stroke-width="1.2"/></g><path d="M48 78V46l19 8v34Z" fill="#fae8c2"/><path d="M67 88V54l15-9v34Z" fill="#cb9d77"/><path d="M46 47 60 17l25 28-18 12Z" fill="#d2856d"/><path d="M60 17 68 33l-1 24 18-12Z" fill="#e7a08a"/><ellipse cx="58" cy="62" rx="5.1" ry="6.6" fill="#fff9ed" stroke="#554738" transform="rotate(-16 58 62)"/><path d="M58 59v4l2 1m12 14 6-3v-7l-6 3Z" fill="none" stroke="#554738" stroke-width="1.25"/><path d="M88 42h10m-5 -5v10" fill="none" stroke="#b58466" stroke-width="1.45"/>
+  </g>
+</svg>

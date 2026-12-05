@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Woodland</title>
+  <desc>A small group of mixed trees on a grassy tile.</desc>
+  <g fill="none" stroke="#554738" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(0 5) scale(1)"><ellipse cx="64" cy="103" rx="43" ry="6" fill="#9b795a" stroke="none" opacity=".18"/><path d="M14 68v11q0 3 6 6l37 19q6 3 12 0l38-21q6-3 6-7V64L63 88Z" fill="#cb9d77"/><path d="M63 93v13q3 0 6-2l38-21q6-3 6-7V64Z" fill="#b98364" stroke="none"/><path d="M14 67q0-2 6-5l37-21q6-3 12 0l39 20q10 5 0 11L69 94q-6 3-12 0L19 75q-6-3-5-8Z" fill="#c7d0a6"/><path d="M20 78l17 9m7 4 14 7m17-1 15-8m6-4 9-5" fill="none" stroke="#a57053" stroke-width="1.2"/></g><g transform="translate(53 66) scale(0.94)"><path d="M-4 2 3 6 16-1l-9-5Z" fill="#777d59" stroke="none" opacity=".22"/><path d="M-2 2 3 3v-15l-5 1Z" fill="#cb9d77"/><path d="M0-47 13-27l-5 1 11 15-6 1 8 10-20 1-17-4 9-9-6-2 10-12-5-2Z" fill="#93a781"/><path d="M0-47 13-27l-5 1 11 15-6 1 8 10-20 1 2-11-3-1 3-14-3-1 2-9Z" fill="#6f866c" stroke="none"/><path d="M-3-34l-4 7m3 4-7 10m8 2-8 8" fill="none" stroke="#e2e8c5" stroke-width="1.4"/></g><g transform="translate(72 73) scale(1.15)"><path d="m-2 0 7 3 12-6-9-3Z" fill="#777d59" opacity=".23" stroke="none"/>
+        <path d="m0 1 3-1v-12H0Z" fill="#ad8564" stroke-width="1.25"/>
+        <path d="M1-7c-8 1-12-4-9-9-3-4 0-8 4-9 0-5 6-8 10-4 3 2 3 5 3 7 5 1 6 7 2 10-2 4-6 5-10 5Z" fill="#93a781"/>
+        <path d="M1-9c2-3 3-8 1-13m1 10 5-4m-5 1-5-4" stroke="#67775a" stroke-width="1.15"/>
+        <path d="M-6-18q0-5 4-6" stroke="#d8dfb7" stroke-width="1.3"/></g><g transform="translate(87 78) scale(0.75)"><path d="M-4 2 3 6 16-1l-9-5Z" fill="#777d59" stroke="none" opacity=".22"/><path d="M-2 2 3 3v-15l-5 1Z" fill="#cb9d77"/><path d="M0-47 13-27l-5 1 11 15-6 1 8 10-20 1-17-4 9-9-6-2 10-12-5-2Z" fill="#93a781"/><path d="M0-47 13-27l-5 1 11 15-6 1 8 10-20 1 2-11-3-1 3-14-3-1 2-9Z" fill="#6f866c" stroke="none"/><path d="M-3-34l-4 7m3 4-7 10m8 2-8 8" fill="none" stroke="#e2e8c5" stroke-width="1.4"/></g><g transform="translate(42 82) scale(0.89)"><path d="m-2 0 7 3 12-6-9-3Z" fill="#777d59" opacity=".23" stroke="none"/>
+        <path d="m0 1 3-1v-12H0Z" fill="#ad8564" stroke-width="1.25"/>
+        <path d="M1-7c-8 1-12-4-9-9-3-4 0-8 4-9 0-5 6-8 10-4 3 2 3 5 3 7 5 1 6 7 2 10-2 4-6 5-10 5Z" fill="#93a781"/>
+        <path d="M1-9c2-3 3-8 1-13m1 10 5-4m-5 1-5-4" stroke="#67775a" stroke-width="1.15"/>
+        <path d="M-6-18q0-5 4-6" stroke="#d8dfb7" stroke-width="1.3"/></g><path d="M57 92l5 2m14-2 5-2" fill="none" stroke="#819170" stroke-width="1.2"/>
+  </g>
+</svg>

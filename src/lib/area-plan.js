@@ -1,8 +1,14 @@
 export const MAX_PRINT_MM=300;
+export const MIN_PRINT_WIDTH_MM=.4;
 export const MIN_DETAIL_MM=0.2;
 export const PRINT_DETAIL_MM=0.5;
 export const MAP_DETAIL_MULTIPLIER=1.5;
 export const MAX_MODEL_LINE_POINTS=40000;
+
+export function metresPerPrintMm(bounds,width){
+  const latitude=(bounds.sw.lat+bounds.ne.lat)*Math.PI/360;
+  return (bounds.ne.lng-bounds.sw.lng)*Math.PI/180*6371008.8*Math.cos(latitude)/width;
+}
 
 export function maxModelWidth(width,height){
   return Math.floor(MAX_PRINT_MM*Math.min(1,width/height)*100)/100;

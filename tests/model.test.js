@@ -8,12 +8,45 @@ import {exportModel} from '../src/lib/model-export.js';
 import {parseAreas,buildingHeight} from '../src/lib/buildings.js';
 import {buildTerrainMesh,manifoldMesh} from '../src/lib/mesh.js';
 import {repairMeshSeams} from '../src/lib/mesh-seams.js';
+import {packPrintableMeshes} from '../src/lib/mesh-transfer.js';
+import {extrudeBuilding} from '../src/lib/building-mesh.js';
 const engine=await init();engine.setup();
 const roof=(id,x,y,w,h)=>({id,detailSource:'osm',height:buildingHeight({height:'12'}),
   polygons:[[[[x,y],[x+w,y],[x+w,y+h],[x,y+h],[x,y]]]]});
 const ring=[[20,20],[40,20],[40,40],[20,40],[20,20]],hole=[[25,25],[25,35],[35,35],[35,25],[25,25]];
 const state={wMm:100,hMm:80,shape:'rect',terrainData:{cols:2,rows:2,h:[0,10,0,10],delta:10,source:'Mapterhorn terrain'},renderBbox:{sw:{lat:0,lng:0},ne:{lat:.01,lng:.01}},osmData:{buildings:[{id:'b',polygons:[[ring,hole]],height:buildingHeight({height:'15'})}],roadLines:[[[10,5],[50,65]]],waterAreas:[{polygons:[[[[60,10],[75,10],[75,25],[60,25],[60,10]]]]}],greenAreas:[{polygons:[[[[5,45],[20,45],[20,60],[5,60],[5,45]]]]}],waterLines:[[[75,25],[85,60]]]}};
 function closed(mesh){const edges=new Map();for(const tri of mesh.t){assert.equal(new Set(tri).size,3);for(let j=0;j<3;j++){const a=tri[j],b=tri[(j+1)%3],k=[a,b].sort((x,y)=>x-y).join(':');const e=edges.get(k)||[0,0];e[0]++;e[1]+=a<b?1:-1;edges.set(k,e);}}for(const e of edges.values())assert.deepEqual(e,[2,0]);}
+
+test('Packing a city preview in batches preserves every display triangle, color and layer',async()=>{
+  const {buildQuickModel}=await import('../src/lib/quick-model.js');
+  const {previewBuffers}=await import('../src/lib/preview-buffers.js');
+  const buildings=Array.from({length:2000},(_,i)=>roof('block-'+i,2*(i%50)+.2,2*Math.floor(i/50)+.2,1.3,1.3));
+  const area={...state,osmData:{...state.osmData,buildings}};
+  const settings={...defaultModel(),width:100,resolution:80};
+  const geometry=modelInput(area,settings);
+  const reference=buildQuickModel(engine,area,settings,geometry);
+  const result=buildQuickModel(engine,area,settings,geometry,{displayOnly:true});
+  assert.ok(result.triangles>16384);
+  assert.equal(result.triangles,reference.triangles);
+  assert.deepEqual(result.counts,reference.counts);
+  assert.equal(result.totalHeight,reference.totalHeight);
+  assert.equal(result.mesh,undefined);
+  assert.deepEqual(result.display,previewBuffers(reference.mesh));
+});
+
+test('Packed exports retain geometry, named materials and the fused file bytes',async()=>{
+  const model=await buildModel(engine,state,{...defaultModel(),width:100,resolution:40});
+  const packed=packPrintableMeshes(model,[]);
+  for(const format of ['3mf','stl','obj']){
+    const [normal,transfer]=await Promise.all([exportModel(model,format),exportModel(packed,format)]);
+    if(format==='3mf'){
+      const read=async file=>(await JSZip.loadAsync(await file.blob.arrayBuffer(),{checkCRC32:true})).file('3D/3dmodel.model').async('string');
+      assert.equal(await read(normal),await read(transfer));
+    }else{
+      assert.deepEqual(new Uint8Array(await normal.blob.arrayBuffer()),new Uint8Array(await transfer.blob.arrayBuffer()));
+    }
+  }
+});
 
 test('Repairing a collinear inlay seam keeps the neighboring faces closed',async()=>{
   const mesh=repairMeshSeams({
@@ -52,6 +85,35 @@ test('STL stays closed when separate solids touch along a shared edge',async()=>
   closed({t});
 });
 
+test('Fused exports repair a base edge even when a reader rounds away its height difference',async()=>{
+  const first=[[0,0,0],[2,0,0],[0,2,0],[0,0,2]];
+  const second=[[0,0,0],[2,0,1e-12],[0,-2,0],[.5,-.4,1]];
+  const t=[[0,2,1],[0,1,3],[1,2,3],[2,0,3]];
+  const mesh={v:[...first,...second],t:[...t,...t.map(([a,b,c])=>[c+4,b+4,a+4])]};
+  for(const format of ['stl','obj']){
+    const {blob,warning}=await exportModel({mesh},format);
+    const ids=new Map();
+    const weld=point=>{
+      const key=point.map(value=>Math.round(value*1e8)).join(',');
+      if(!ids.has(key))ids.set(key,ids.size);
+      return ids.get(key);
+    };
+    let faces;
+    if(format==='stl'){
+      const view=new DataView(await blob.arrayBuffer());
+      faces=Array.from({length:view.getUint32(80,true)},(_,index)=>[0,12,24].map(offset=>
+        weld([0,4,8].map(axis=>view.getFloat32(96+50*index+offset+axis,true)))));
+    }else{
+      const lines=(await blob.text()).split('\n');
+      const vertices=lines.filter(line=>line.startsWith('v ')).map(line=>weld(line.slice(2).split(' ').map(Number)));
+      faces=lines.filter(line=>line.startsWith('f ')).map(line=>line.slice(2).split(' ').map(id=>vertices[Number(id)-1]));
+    }
+    assert.equal(warning,'');
+    assert.equal(faces.length,8);
+    closed({t:faces});
+  }
+});
+
 test('Seam repair drops an isolated collapsed shell and keeps the printable solid',()=>{
   const tetrahedron=[[0,0,0],[2,0,0],[0,2,0],[0,0,2]];
   const faces=[[0,2,1],[0,1,3],[1,2,3],[2,0,3]];
@@ -79,6 +141,33 @@ test('Fine circular terrain has a closed rim even on small fractional frame size
   }
 });
 
+test('Sampled mountain crests choose their own diagonal without opening clipped rims',()=>{
+  const n=161;
+  for(const sign of [-1,1]){
+    const h=Float32Array.from({length:n*n},(_,i)=>{
+      const x=i%n-80,y=Math.floor(i/n)-80;
+      return 40*Math.exp(-((x-sign*y)**2)/100);
+    });
+    const ridge={...state,wMm:100,hMm:100,terrainData:{cols:n,rows:n,h,delta:40}};
+    for(const shape of ['rect','circle','hex']){
+      const mesh=buildTerrainMesh({...ridge,shape},{resolution:40,targetHeight:40,base:2});
+      const {surface}=mesh;
+      const col=20,row=sign===1?20:19;
+      assert.equal(surface.alternate(row,col),sign===1);
+      const z=surface.heightAt((col+.5)*surface.stepX,(row+.5)*surface.stepY);
+      assert.ok(z>40,'The coarse mesh preserves over 95% of the sampled crest');
+      const a=surface.vertexHeight(row,col),b=surface.vertexHeight(row,col+1);
+      const c=surface.vertexHeight(row+1,col),d=surface.vertexHeight(row+1,col+1);
+      assert.ok(Math.abs(42-z)<Math.abs(42-Math.min((a+d)/2,(b+c)/2)));
+      for(const tri of mesh.t.slice(0,mesh.topFaces)){
+        const [p,q,r]=tri.map(i=>mesh.v[i]),mid=p.map((n,j)=>(n+q[j]+r[j])/3);
+        assert.ok(Math.abs(mid[2]-surface.heightAt(mid[0],mid[1]))<.0001);
+      }
+      closed(mesh);
+    }
+  }
+});
+
 test('A road follows the ridge and the lake cuts through it at one level',async()=>{
   const {buildQuickModel}=await import('../src/lib/quick-model.js');
   const width=100,height=80,cols=9,rows=5;
@@ -92,7 +181,10 @@ test('A road follows the ridge and the lake cuts through it at one level',async(
   const vertices=color=>preview.t.flatMap((triangle,i)=>preview.colors[i]===color?triangle.map(j=>preview.v[j]):[]);
   const roads=vertices('#536C68');
   assert.ok(roads.some(([x,y,z])=>Math.abs(x-50)<1&&z>settings.base+3));
-  assert.ok(roads.every(([x,y,z])=>Math.abs(z-surface.heightAt(x,height-y)-.25)<.0001));
+  const heights=roads.map(([x,y,z])=>z-surface.heightAt(x,height-y));
+  assert.ok(heights.every(h=>h>=-.0001&&h<=.2501));
+  assert.ok(heights.some(h=>Math.abs(h)<.0001),'Road walls meet the ground');
+  assert.ok(heights.some(h=>Math.abs(h-.25)<.0001),'The road keeps its configured rise');
   // The median shoreline elevation here is zero. Terrain inside the
   // water must not poke through the plane, even with a DEM spike.
   const water=vertices('#6A9EA9');
@@ -104,6 +196,29 @@ test('A road follows the ridge and the lake cuts through it at one level',async(
   finally{fused.delete();}
 });
 
+test('Raised preview edges reach the sloping ground on both sides of each colored layer',async()=>{
+  const {buildQuickModel}=await import('../src/lib/quick-model.js');
+  const map={...state,osmData:{roadLines:[[[8,28],[45,39]]],waterLines:[[[9,65],[85,54]]],
+    greenAreas:[{polygons:[[[[58,12],[82,16],[77,38],[54,34],[58,12]]]]}]}};
+  const settings={...defaultModel(),width:100,resolution:40,buildings:false,green:true,rivers:true};
+  const {mesh}=buildQuickModel(engine,map,settings);
+  const surface=buildTerrainMesh(map,{resolution:40,targetHeight:terrainReliefHeight(map),base:settings.base}).surface;
+  for(const [color,rise] of [['#536C68',.25],['#6A9EA9',.15],['#91AA85',.15]]){
+    const sides=new Set();
+    for(let i=0;i<mesh.t.length;i++){
+      if(mesh.colors[i]!==color)continue;
+      const points=mesh.t[i].map(index=>mesh.v[index]);
+      const heights=points.map(([x,y,z])=>z-surface.heightAt(x,map.hMm-y));
+      assert.ok(Math.max(...heights)>.0001,'No buried bottom cap');
+      if(Math.max(...heights)-Math.min(...heights)<rise-.0001)continue;
+      const [p,q,r]=points;
+      const nx=(q[1]-p[1])*(r[2]-p[2])-(q[2]-p[2])*(r[1]-p[1]);
+      if(Math.abs(nx)>.00001)sides.add(Math.sign(nx));
+    }
+    assert.equal(sides.size,2,color+' has walls facing in both directions');
+  }
+});
+
 test('A bridge stays above level water even when loading a legacy water-height setting',async()=>{
   const flat={...state,osmData:{roadLines:[[[10,30],[90,30]]],waterAreas:[{polygons:[[[[15,20],[70,20],[70,40],[15,40],[15,20]]]]}]}};
   const settings={...defaultModel(),terrain:false,width:100,resolution:40,buildings:false,waterHeight:300};
@@ -112,7 +227,7 @@ test('A bridge stays above level water even when loading a legacy water-height s
   assert.equal(result.mesh.colors,undefined);
   const {previewBuffers}=await import('../src/lib/preview-buffers.js');
   const display=previewBuffers(result.mesh,result.parts);
-  assert.equal(display.positions.length,9*result.parts.reduce((sum,p)=>sum+p.mesh.t.length,0));
+  assert.equal(display.indices.length,3*result.parts.reduce((sum,p)=>sum+p.mesh.t.length,0));
   assert.notDeepEqual(Array.from(display.colors.slice(0,3)),Array.from(display.colors.slice(-3)));
   for(const [name,depths] of [['Base',[0,1]],['Roads',[1,2.25]],['Water',[]]]){
     const {mesh}=result.parts.find(part=>part.name===name);
@@ -151,7 +266,7 @@ test('A clipped lake keeps its island and a shallow connected inlay on sloped re
     assert.ok(zs.every(z=>Math.min(Math.abs(z-top),Math.abs(z-floor))<.0001));
     assert.ok(Math.abs(hits[0].position[2]-floor)<.0001 && Math.abs(hits[1].position[2]-top)<.0001);
     const {previewBuffers}=await import('../src/lib/preview-buffers.js');
-    assert.equal(previewBuffers(mesh,parts).positions.length,9*mesh.t.length);
+    assert.equal(previewBuffers(mesh,parts).indices.length,3*mesh.t.length);
   }finally{solid.delete();}
 });
 
@@ -290,6 +405,34 @@ test('Exported 3MF inlays stop 1 mm below the local surface and meet the ground 
   }
 });
 
+test('Dense shallow relief shares a level inlay floor without flattening the visible layers',async()=>{
+  const buildings=Array.from({length:4100},(_,i)=>roof('dense/'+i,105+i%90*1.3,90+Math.floor(i/90)*1.3,.64,.64));
+  const shallow={...state,wMm:240,hMm:200,renderBbox:{sw:{lat:0,lng:0},ne:{lat:.1,lng:.1}},
+    terrainData:{...state.terrainData,h:[0,16,0,16],delta:16},
+    osmData:{...state.osmData,buildings:state.osmData.buildings.concat(buildings)}};
+  const settings={...defaultModel(),width:240,resolution:40,green:true,rivers:true};
+  const result=await buildModel(engine,shallow,settings);
+  const parts=await readParts(engine,result);
+  const fused=manifoldMesh(engine,result.mesh);
+  const ground=parts.get('Terrain');
+  const hits=(solid,x,y)=>solid.rayCast([x,shallow.hMm-y,-1],[x,shallow.hMm-y,100]).map(hit=>hit.position[2]);
+  const samples=[['Green areas',12,52],['Water',67,16],['Rivers',80,42.5],['Roads',14,11],['Buildings',22,29]];
+  const floor=settings.base+result.reliefHeight-1;
+  try{
+    assert.ok(result.reliefHeight>0 && result.reliefHeight<.5);
+    assert.equal(result.counts.buildings,4101);
+    for(const [name,x,y] of samples){
+      const [bottom,top]=hits(parts.get(name),x,y);
+      assert.ok(Math.abs(bottom-floor)<.001,`${name} floor at ${bottom}`);
+      assert.ok(Math.abs(hits(ground,x,y).at(-1)-bottom)<.001,`${name} touches terrain`);
+      assert.ok(Math.abs(hits(fused,x,y).at(-1)-top)<.001,`${name} keeps its exterior height`);
+    }
+    const [left,right]=[hits(ground,2,30).at(-1),hits(ground,235,30).at(-1)];
+    assert.ok(right-left>.25,'The exposed land still slopes');
+    assert.ok(Math.abs(hits(parts.get('Water'),64,16).at(-1)-hits(parts.get('Water'),70,16).at(-1))<.001,'The lake remains level');
+  }finally{fused.delete();for(const solid of parts.values())solid.delete();}
+});
+
 test('Ultra scales the terrain grid and caps it for curved or layered models',async()=>{
   const {meshResolution,buildTerrainMesh,ULTRA_MESH_RESOLUTION}=await import('../src/lib/mesh.js');
   const portrait={...state,shape:'rect',wMm:100,hMm:300};
@@ -367,6 +510,110 @@ test('Low buildings sit above default streets in preview and printable meshes',a
   for(const [name,top] of [['Buildings',roof],['Roads',street]]){
     assert.ok(Math.abs(Math.max(...parts.find(p=>p.name===name).mesh.v.map(v=>v[2]))-top)<1e-6);
   }
+});
+
+test('City roofs keep distinct printable heights in the preview and downloaded 3MF',async()=>{
+  const {buildQuickModel}=await import('../src/lib/quick-model.js');
+  const {readPartMeshes}=await import('./read-3mf-parts.js');
+  const heights=[6,24,60,400];
+  const buildings=Array.from({length:48},(_,i)=>({
+    ...roof('way/'+i,8+i%8*4,8+Math.floor(i/8)*4,1,1),
+    height:buildingHeight(i<heights.length?{height:heights[i]}:{})
+  }));
+  const area={...state,wMm:240,hMm:200,renderBbox:{sw:{lat:0,lng:0},ne:{lat:.2,lng:.41}},osmData:{buildings}};
+  const settings={...defaultModel(),width:240,terrain:false,roads:false,water:false,resolution:40};
+  const preview=buildQuickModel(engine,area,settings).mesh;
+  const parts=await readPartMeshes(await buildModel(engine,area,settings));
+  const tops=vertices=>buildings.map(({polygons:[[[[x,y]]]]})=>Math.max(...vertices.filter(
+    ([px,py])=>px>=x-1e-4&&px<=x+1.0001&&py>=200-y-1.0001&&py<=200-y+1e-4
+  ).map(v=>v[2])));
+  const colors=preview.t.filter((_,i)=>preview.colors[i]==='#DDA95E').flat().map(i=>preview.v[i]);
+  const measured=tops(parts.get('Buildings').v);
+  tops(colors).forEach((z,i)=>assert.ok(Math.abs(z-measured[i])<1e-5));
+  assert.ok(heights.slice(1).every((_,i)=>measured[i+1]>measured[i]));
+  assert.ok(Math.abs(measured[3]-settings.base-400*terrainReliefHeight(area)/state.terrainData.delta)<1e-5);
+  const inferred=measured.slice(heights.length);
+  assert.ok(inferred.every(z=>z>=settings.base+.75&&z<=settings.base+2.25));
+  assert.ok(Math.max(...inferred)-Math.min(...inferred)>1.25);
+  assert.ok(new Set(inferred.map(z=>Math.floor(z/.2))).size>=7);
+});
+
+test('A raised street clears building roofs and stays printable through a courtyard',async()=>{
+  const {buildQuickModel}=await import('../src/lib/quick-model.js');
+  const crossing={...state,osmData:{
+    buildings:[{id:'courtyard',height:buildingHeight({height:'1'}),polygons:[[ring,hole]]}],
+    roadLines:[[[4,30],[90,30]]]
+  }};
+  const settings={...defaultModel(),width:100,terrain:false,resolution:40,water:false,roadHeight:300};
+  const preview=buildQuickModel(engine,crossing,settings).mesh;
+  const parts=await readParts(engine,await buildModel(engine,crossing,settings));
+  try{
+    const roads=parts.get('Roads'),buildings=parts.get('Buildings');
+    const hits=(solid,x)=>solid.rayCast([x,50,-1],[x,50,5]).map(hit=>hit.position[2]);
+    assert.equal(hits(roads,23).length,0,'A high street must not form a shelf over the building');
+    assert.equal(hits(roads,30).length,2,'The road crosses the open courtyard');
+    assert.equal(hits(buildings,23).length,2);
+    assert.equal(hits(buildings,30).length,0);
+    const spans=preview.t.filter((_,index)=>preview.colors[index]==='#536C68').map(face=>{
+      const xs=face.map(index=>preview.v[index][0]);
+      return [Math.min(...xs),Math.max(...xs)];
+    });
+    assert.ok(spans.some(([left,right])=>left<30&&right>30));
+    assert.ok(spans.every(([left,right])=>right<23||left>23));
+  }finally{for(const solid of parts.values())solid.delete();}
+});
+
+test('A road crossing two roofs leaves no detached sliver in the sub-nozzle gap',async()=>{
+  const {buildQuickModel}=await import('../src/lib/quick-model.js');
+  const crossing={...state,osmData:{
+    buildings:[roof('a',30,20,15,20),roof('b',45.17,20,15,20)],
+    roadLines:[[[5,30],[85,30]]]
+  }};
+  const settings={...defaultModel(),width:100,terrain:false,resolution:40,water:false};
+  const preview=buildQuickModel(engine,crossing,settings).mesh;
+  const parts=await readParts(engine,await buildModel(engine,crossing,settings));
+  try{
+    const road=parts.get('Roads'),base=parts.get('Base');
+    const hits=(solid,x)=>solid.rayCast([x,50,-1],[x,50,5]).map(hit=>hit.position[2]);
+    const gap=45.085;
+    assert.equal(hits(road,gap).length,0);
+    assert.deepEqual(hits(base,gap),[0,2],'The terrain fills the space between the roofs');
+    assert.equal(hits(road,20).length,2);
+    assert.equal(hits(road,75).length,2);
+    const roadVertices=preview.t.filter((_,index)=>preview.colors[index]==='#536C68').flat();
+    assert.ok(roadVertices.every(index=>preview.v[index][0]<45||preview.v[index][0]>45.17));
+  }finally{for(const solid of parts.values())solid.delete();}
+});
+
+test('A sub-nozzle floating landmark fragment is omitted while its grounded detail and cavity survive',async()=>{
+  const {buildQuickModel}=await import('../src/lib/quick-model.js');
+  const v=[],t=[];
+  function shell(x,y,width,low,high,cavity=false){
+    const footprint=[[x,y],[x+width,y],[x+width,y+width],[x,y+width],[x,y]];
+    const solid=extrudeBuilding([footprint],low,high),offset=v.length;
+    v.push(...solid.v);
+    for(const face of solid.t)t.push((cavity?[...face].reverse():face).map(id=>id+offset));
+  }
+  shell(20,20,5,0,2);
+  shell(26,21,.08,1.3,1.4);
+  shell(27,21,.08,0,.4);
+  shell(22,22,.08,.6,1.4,true);
+  const building={...state.osmData.buildings[0],landmarkModel:{mesh:{v,t}}};
+  const area={...state,osmData:{buildings:[building]}};
+  const settings={...defaultModel(),width:100,terrain:false,roads:false,green:false,water:false,rivers:false,resolution:40};
+  const quick=buildQuickModel(engine,area,settings);
+  const result=await buildModel(engine,area,settings);
+  assert.equal(quick.landmarkCount,1);
+  assert.equal(result.landmarkCount,1);
+  const parts=await readParts(engine,result);
+  try{
+    const hits=(x,y)=>parts.get('Buildings').rayCast([x,80-y,-1],[x,80-y,6]);
+    assert.equal(hits(26.04,21.04).length,0);
+    assert.equal(hits(27.04,21.04).length,2);
+    assert.equal(hits(22.04,22.04).length,4);
+    const drawn=quick.mesh.v.filter(([x])=>x>=26&&x<26.1);
+    assert.equal(drawn.length,0);
+  }finally{for(const solid of parts.values())solid.delete();}
 });
 
 test('Print-scale road filtering uses final print width and street adjustment',async()=>{
@@ -461,4 +708,68 @@ test('More than three thousand printable original roofs survive the actual multi
     try{assert.equal(solids.length,3060);assert.ok(solids.every(s=>s.status()==='NoError'&&s.volume()>0));}
     finally{for(const s of solids)s.delete();}
   }finally{for(const p of parts.values())p.delete();}
+});
+
+test('Unmeasured roofs packed in a vector feature vary independently in the preview and serialized model',async()=>{
+  const {buildQuickModel}=await import('../src/lib/quick-model.js');
+  const {readPartMeshes}=await import('./read-3mf-parts.js');
+  const footprints=Array.from({length:20},(_,i)=>roof('r'+i,3+(i%5)*8,4+Math.floor(i/5)*7,3,3).polygons[0]);
+  const unknown={id:'tile/group',detailSource:'vector',height:buildingHeight({}),polygons:footprints};
+  const known={...unknown,id:'tile/known',height:buildingHeight({height:24}),
+    polygons:[roof('a',72,12,3,3).polygons[0],roof('b',80,12,3,3).polygons[0]]};
+  const map={...state,osmData:{buildings:[unknown,known]}};
+  const settings={...defaultModel(),width:state.wMm,terrain:false,water:false,roads:false,resolution:40};
+  const tops=(vertices)=>[...footprints,...known.polygons].map(([[[x,y]]])=>Math.max(...vertices.filter(
+    ([px,py])=>px>=x-1e-5&&px<=x+3.00001&&py>=state.hMm-y-3.00001&&py<=state.hMm-y+.00001
+  ).map(v=>v[2])));
+  let knownHeight;
+  for(const heightVariation of [100,0]){
+    const config={...settings,heightVariation};
+    const preview=buildQuickModel(engine,map,config).mesh;
+    const viewed=tops(preview.t.flatMap((f,i)=>preview.colors[i]==='#DDA95E'?f.map(j=>preview.v[j]):[]));
+    const saved=tops((await readPartMeshes(await buildModel(engine,map,config))).get('Buildings').v);
+    assert.ok(saved.every((z,i)=>Math.abs(viewed[i]-z)<1e-5));
+    const distinct=new Set(saved.slice(0,20).map(z=>Math.round(z*100)));
+    if(heightVariation)assert.ok(distinct.size>10);
+    else assert.equal(distinct.size,1);
+    knownHeight??=saved[20];
+    assert.equal(saved[20],knownHeight);
+    assert.equal(saved[21],knownHeight);
+  }
+  const quick=buildQuickModel(engine,{...map,osmData:{buildings:[{...unknown,polygons:[...footprints].reverse()},known]}},settings);
+  const reopened=await readPartMeshes(await buildModel(engine,map,settings));
+  const reordered=tops(quick.mesh.t.flatMap((f,i)=>quick.mesh.colors[i]==='#DDA95E'?f.map(j=>quick.mesh.v[j]):[]));
+  assert.ok(tops(reopened.get('Buildings').v).every((z,i)=>Math.abs(z-reordered[i])<1e-5));
+});
+
+test('Print-scale roof bands and small light wells match in quick preview and the serialized building part',async()=>{
+  const {buildQuickModel}=await import('../src/lib/quick-model.js');
+  const courtyard=roof('perimeter',15,15,3,3);
+  const slit=roof('lightwell',23,20,4,4);
+  courtyard.polygons[0].push(roof('inner',15.09,15.09,2.82,2.82).polygons[0][0].reverse());
+  slit.polygons[0].push(roof('slit',24,21,.18,2).polygons[0][0].reverse());
+  const area={...state,osmData:{buildings:[courtyard,slit]}};
+  const source=JSON.stringify(area.osmData);
+  const settings={...defaultModel(),width:100,terrain:false,water:false,roads:false,resolution:40};
+  const preview=buildQuickModel(engine,area,settings).mesh;
+  const roofs=preview.t.filter((f,i)=>preview.colors[i]==='#DDA95E'&&f.every(j=>preview.v[j][2]>settings.base));
+  function quickCover(x,y){
+    return roofs.some(f=>{
+      const points=f.map(i=>preview.v[i]);
+      const sides=points.map(([a,b],k)=>{
+        const [c,d]=points[(k+1)%3];return (c-a)*(80-y-b)-(d-b)*(x-a);
+      });
+      return sides.every(v=>v>=0)||sides.every(v=>v<=0);
+    });
+  }
+  const parts=await readParts(engine,await buildModel(engine,area,settings));
+  try{
+    const solid=parts.get('Buildings');
+    for(const [x,y,covered] of [[15.27,16.3,true],[16.4,16.6,false],[24.09,21.7,true],[14.93,16.1,false]]){
+      assert.equal(quickCover(x,y),covered,'quick roof at '+x);
+      assert.equal(solid.rayCast([x,80-y,-1],[x,80-y,20]).length,covered?2:0,'3MF solid at '+x);
+    }
+    assert.equal(solid.status(),'NoError');
+    assert.equal(JSON.stringify(area.osmData),source,'2D source footprints are preserved');
+  }finally{for(const part of parts.values())part.delete();}
 });

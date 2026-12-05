@@ -173,6 +173,122 @@ test('Focused city tiles verify direct OSM geometry by identity and overlap',asy
   assert.deepEqual(result.footprints.map(record=>[record.id,record.detailSource,record.height.metres]),[['way/571','osm',26]]);
 });
 
+test('Focused OSM lookups cover peripheral districts and split only an oversized batch',async()=>{
+  const project=mapProjection(state);
+  const elements=Array.from({length:270},(_,i)=>feature(1000+i,{building:'yes'}));
+  const outside={...feature(1300,{building:'yes'}),geometry:rect(-73.98497,40.74865,.000025,.000025).map(([lon,lat])=>({lon,lat}))};
+  elements.push(outside);
+  const candidates=elements.map(el=>({
+    id:'tile/'+el.id,osmRef:'way/'+el.id,polygons:[[el.geometry.map(({lat,lon})=>project(lat,lon))]]
+  }));
+  const context={signal:new AbortController().signal,budget:{bytes:0,maxBytes:1024},
+    loadTiles:async()=>({data:{buildings:[...candidates,...candidates.slice(0,20)]}})};
+  const requests=[];
+  const result=await loadExactCityBuildings(state,candidates,{...context,lookup:async query=>{
+    const ids=query.match(/way\(id:([\d,]+)\)/)[1].split(',').map(Number);
+    requests.push(ids);
+    if(requests.length===1)throw Object.assign(new Error('Response too large'),{code:'size',splitRecommended:true});
+    return {elements:elements.filter(el=>ids.includes(el.id))};
+  }});
+  assert.ok(requests[0].includes(outside.id),'The first request should represent the small peripheral district');
+  assert.deepEqual(requests.map(ids=>ids.length),[80,80,80,40,40]);
+  assert.deepEqual(requests.slice(-2).flat(),requests[0]);
+  assert.equal(new Set(requests.slice(1).flat()).size,240,'Each successful request should check a distinct reference');
+  assert.equal(result.footprints.length,240);
+  assert.match(result.warning,/31 mapped building references remain/);
+  const resumed=await loadExactCityBuildings(state,candidates,{...context,previous:result.coverage,lookup:async query=>{
+    const ids=query.match(/way\(id:([\d,]+)\)/)[1].split(',').map(Number);
+    assert.equal(ids.length,31);
+    assert.ok(ids.every(id=>!result.coverage.checked.includes(`way/${id}`)));
+    return {elements:[]};
+  }});
+  assert.equal(resumed.warning,undefined);
+  assert.equal(resumed.coverage.checked.length,271);
+  const finished=await loadExactCityBuildings(state,candidates,{...context,previous:resumed.coverage,
+    lookup:async()=>assert.fail('A valid empty response also completes its references')});
+  assert.equal(finished.coverage.checked.length,271);
+  assert.equal(finished.warning,undefined);
+  let quotaRequests=0;
+  const limited=await loadExactCityBuildings(state,candidates,{...context,lookup:async()=>{
+    quotaRequests++;
+    throw new Error('HTTP 429 rate limit exceeded');
+  }});
+  assert.equal(quotaRequests,1);
+  assert.match(limited.warning,/429/);
+  assert.equal(limited.footprints.length,0);
+  assert.ok(limited.vectors.length>0);
+});
+
+test('A verified reference publishes while unrelated city building requests are pending',async()=>{
+  const frame={...state,cityOverview:true,renderBbox:{sw:{lat:52.34,lng:13.09},ne:{lat:52.68,lng:13.76}}};
+  const {promise,resolve}=Promise.withResolvers();
+  const footprint={...b('way/410',5),detailSource:'osm'};
+  const vector={...b('tile/410',5),osmRef:footprint.id,detailSource:'vector'};
+  let districtFinished=false,publishedDuringSearch=false;
+  const escape=setTimeout(resolve,1000);
+  try{
+    const result=await loadMapLayers(frame,{
+      endpoints:['https://focused-concurrency.example/api'],
+      request:async()=>{await promise;districtFinished=true;return {elements:[]};},
+      cityLoader:async()=>({source:'Vector fixture',data:{...emptyMapData(),buildings:[vector]}}),
+      exactBuildingLoader:async()=>({footprints:[footprint]}),
+      progress:({snapshot})=>{
+        if(snapshot?.data.buildings.some(b=>b.detailSource==='osm')){
+          publishedDuringSearch ||= !districtFinished;
+          resolve();
+        }
+      }
+    });
+    assert.ok(publishedDuringSearch,'The original footprint must be kept before the broad query completes');
+    assert.deepEqual(result.data.buildings.map(b=>b.id),[footprint.id]);
+  }finally{clearTimeout(escape);resolve();}
+});
+
+test('A city verifies original references while later footprint tiles are still loading',async()=>{
+  const frame={...state,cityOverview:true,renderBbox:{sw:{lat:52.34,lng:13.09},ne:{lat:52.68,lng:13.76}}};
+  const footprint={...b('way/410',5),detailSource:'osm'};
+  const first={...b('first',5),osmRef:footprint.id,detailSource:'vector'};
+  const second={...b('second',5),polygons:[[rect(30,40,5,2)]],detailSource:'vector'};
+  const started=Promise.withResolvers();
+  let published=false,publishedBeforeSecond=false;
+  const escape=setTimeout(started.resolve,250);
+  try{
+    const result=await loadMapLayers(frame,{
+      endpoints:['https://early-reference.fixture'],
+      request:async()=>({elements:[]}),
+      cityLoader:async(_state,{continuation})=>{
+        if(continuation){
+          await started.promise;
+          publishedBeforeSecond=published;
+          return {data:{...emptyMapData(),buildings:[second]},coverage:{start:1,done:2,total:2,next:2}};
+        }
+        return {data:{...emptyMapData(),buildings:[first]},coverage:{start:0,done:1,total:2,next:1}};
+      },
+      exactBuildingLoader:async()=>({footprints:[footprint]}),
+      progress:({snapshot})=>{
+        if(snapshot?.data.buildings.some(b=>b.id===footprint.id)){published=true;started.resolve();}
+      }
+    });
+    assert.equal(publishedBeforeSecond,true);
+    assert.deepEqual(result.data.buildings.map(b=>b.id),[footprint.id,second.id]);
+  }finally{clearTimeout(escape);started.resolve();}
+});
+
+test('A fine building reference can be verified before the final print-width filter',async()=>{
+  const frame={...state,mapFeatures:{buildings:{minArea:.16}}};
+  const narrow={...feature(411,{building:'yes',height:'12'}),
+    geometry:rect(-73.986,40.748,.0000028,.000003).map(([lon,lat])=>({lon,lat}))};
+  const project=mapProjection(frame),ring=narrow.geometry.map(({lat,lon})=>project(lat,lon));
+  const candidate={id:'tile/411',osmRef:'way/411',polygons:[[ring]],footprint:footprintArea([ring])};
+  const result=await loadExactCityBuildings(frame,[candidate],{
+    signal:new AbortController().signal,
+    loadTiles:async state=>({data:{buildings:state.mapFeatures.buildings.minArea<=candidate.footprint?[candidate]:[]}}),
+    lookup:async query=>{assert.match(query,/way\(id:411\)/);return {elements:[narrow]};}
+  });
+  assert.deepEqual(result.footprints.map(b=>b.id),['way/411']);
+  assert.deepEqual(result.vectors,[]);
+});
+
 test('Regional routing checks the entire frame and each global key stays on its selected host',()=>{
   assert.match(regionalEndpoint(state.renderBbox),/api-na/);
   assert.match(regionalEndpoint({sw:{lat:48,lng:10},ne:{lat:49,lng:11}}),/api\/interpreter/);
@@ -234,7 +350,7 @@ test('A compact cluster aggregates at city scale while a tall building stays ind
 
 test('A 3D landmark is published before direct footprints, survives a quota and wins over a matching vector',async()=>{
   const frame={...state,cityOverview:true,renderBbox:{sw:{lat:52.34,lng:13.09},ne:{lat:52.68,lng:13.76}}};
-  const outline=b('way/191',4),order=[],snapshots=[];
+  const outline=b('way/191',4),order=[],snapshots=[],updates=[];
   const direct={...feature(845,{building:'yes',height:'22'}),geometry:rect(13.45,52.52,.002,.001).map(([lon,lat])=>({lon,lat}))};
   let calls=0;
   const result=await loadMapLayers(frame,{
@@ -249,10 +365,12 @@ test('A 3D landmark is published before direct footprints, survives a quota and 
       {...outline,id:'copy',osmRef:'way/191',detailSource:'vector'},
       {...b('house',2),polygons:[[rect(14,14,3,2)]],detailSource:'vector'}
     ]}};},
-    progress:update=>{if(update.snapshot)snapshots.push(update.snapshot.data.buildings);}
+    progress:update=>{updates.push(update);if(update.snapshot)snapshots.push(update.snapshot.data.buildings);}
   });
   assert.equal(order[0],'landmarks');
   assert.deepEqual(order.slice(1).sort(),['direct','direct','vector']);
+  assert.ok(updates.some(update=>update.detailDeadline>Date.now()&&update.fraction<.8));
+  assert.equal(updates.at(-1).detailDeadline,0);
   assert.ok(snapshots[0].some(b=>b.landmarkModel));
   assert.deepEqual(result.data.buildings.map(b=>b.id),['way/191','way/845','house']);
   assert.equal(result.data.buildings[2].vectorRectangle,true);
@@ -366,6 +484,38 @@ test('An overlay snapshot cannot skip direct footprints still waiting to be publ
   assert.equal(queries,2);
   assert.equal(result.status.buildingSections.checked,8);
   assert.ok(result.data.buildings.some(b=>b.id==='way/1402'));
+});
+
+test('The first city district batch is recoverable while the next request is pending',async()=>{
+  const frame={...state,cityOverview:true,renderBbox:{sw:{lat:52.34,lng:13.09},ne:{lat:52.68,lng:13.76}}};
+  const osm={...feature(1403,{building:'yes'}),geometry:rect(13.4,52.52,.004,.003).map(([lon,lat])=>({lon,lat}))};
+  for(const elements of [[osm],[]]){
+    const waiting=Promise.withResolvers(),release=Promise.withResolvers();
+    const snapshots=[];
+    let queries=0;
+    const load=loadMapLayers(frame,{
+      initialCity:true,endpoints:[`https://checkpoint-${elements.length}.fixture/osm`],
+      cityLoader:async()=>({data:emptyMapData(),tiles:1,source:'Fixture'}),
+      request:async query=>{
+        if(!query.includes('out geom 140;'))return {elements:[]};
+        if(++queries===1)return {elements};
+        waiting.resolve();
+        await release.promise;
+        throw Error('HTTP 503');
+      },
+      progress:update=>{if(update.snapshot)snapshots.push(update.snapshot);}
+    });
+    try {
+      await Promise.race([waiting.promise,load.then(()=>assert.fail('The next district request never started'))]);
+      const checkpoint=snapshots.find(({status})=>status.buildingSections?.checked===4);
+      assert.ok(checkpoint,'Keep completed districts even if the worker is stopped during its next request');
+      assert.deepEqual(checkpoint.data.buildings.map(b=>b.id),elements.map(b=>'way/'+b.id));
+      assert.equal(checkpoint.status.retryBuildingDetails,true);
+    } finally {
+      release.resolve();
+      await load;
+    }
+  }
 });
 
 test('A full local OSM result triggers smaller area searches and keeps distinct roofs beyond the first 800',async()=>{
