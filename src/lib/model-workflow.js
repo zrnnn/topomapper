@@ -192,6 +192,8 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
         incomplete.length?'Partial map coverage. The model includes the available geometry.':'',
         missing.length?'No printable features for: '+missing.join(', '):'',
         next.buildingStats?.urbanBlocks?`${next.buildingStats.urbanBlocks.toLocaleString()} estimated blocks in mapped built-up areas`:'',
+        next.buildingStats?.solidFacades?`${next.buildingStats.solidFacades.toLocaleString()} thin outlines represented by solid building blocks`:'',
+        next.buildingStats?.unplacedRims?`${next.buildingStats.unplacedRims.toLocaleString()} thin outlines had no clear space for a printable block`:'',
         next.buildingStats?.printBlocks?`${next.buildingStats.groupedFootprints.toLocaleString()} small footprints combined into ${next.buildingStats.printBlocks.toLocaleString()} blocks at this print size`:'',
         next.buildingStats?.joinedFootprints?`${next.buildingStats.joinedFootprints.toLocaleString()} small footprints joined a neighboring roof`:'',
         next.buildingStats?.coveredFootprints?`${next.buildingStats.coveredFootprints.toLocaleString()} small footprints already inside a modeled roof`:'',

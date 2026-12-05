@@ -39,8 +39,8 @@ test('City print floors preserve visible height variation, while known heights a
   for(const source of ['fallback','urban']){
     const heights=Array.from({length:80},(_,i)=>buildingRiseMm(
       {...building,id:source+'/'+i,detailSource:'census',height:{source,metres:9}},200,9,.75));
-    assert.ok(heights.every(h=>h>=.75 && h<=2.25));
-    assert.ok(Math.max(...heights)-Math.min(...heights)>1.2);
+    assert.ok(heights.every(h=>h>=.75 && h<=.75+.5*9/200));
+    assert.ok(Math.max(...heights)-Math.min(...heights)>.015);
   }
   const osm={type:'way',id:1,tags:{building:'yes','building:use':'garage'},
     geometry:building.polygons[0][0].map(([lon,lat])=>({lon,lat}))};

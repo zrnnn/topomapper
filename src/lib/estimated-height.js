@@ -58,16 +58,13 @@ export function neighborhoodHeights(buildings,metresPerMm){
   };
 }
 
-export function buildingRiseMm(building,metresPerMm,fallback,minimum,{cityScale=false,variation=100,nearby,polygon}={}){
+export function buildingRiseMm(building,metresPerMm,fallback,minimum,{scale=1,variation=100,nearby,polygon}={}){
   if(hasHeightEvidence(building.height)){
-    const rise=building.height.metres/metresPerMm;
-    return cityScale?Math.max(rise,minimum+rise/2):Math.max(minimum,rise);
+    return Math.max(minimum,scale*building.height.metres/metresPerMm);
   }
 
-  // At overview scale the shortest estimate must still print above a road.
-  // Reserve equal headroom on either side of the typical printable roof.
-  const typical=Math.max(fallback/metresPerMm,2*minimum);
-  if(!variation)return typical;
+  const typical=scale*fallback/metresPerMm;
+  if(!variation)return Math.max(minimum,typical);
   const area=polygon?footprintArea(polygon):building.footprint??building.polygons.reduce((sum,p)=>sum+footprintArea(p),0);
   const areaM2=area*metresPerMm**2/Math.max(1,building.members??1);
   const neighborhood=building.detailSource==='census'||building.detailSource==='urban';
@@ -82,5 +79,9 @@ export function buildingRiseMm(building,metresPerMm,fallback,minimum,{cityScale=
   const bias=.30*size+.20*use+.45*(nearby?.(x,y,fallback)??0);
   // Shift the middle of the distribution without clipping whole groups of
   // roofs to the same minimum or maximum. The factor stays within 50–150%.
-  return typical*(1+.5*(variation/100)*(noise+(1-Math.abs(noise))*bias));
+  const weight=noise+(1-Math.abs(noise))*bias;
+  const factor=1+.5*(variation/100)*weight;
+  // Below print scale keep a small, bounded relief difference between roofs.
+  const floor=minimum+(variation/100)*(.5+.5*weight)*Math.min(.08,typical/2);
+  return Math.max(floor,typical*factor);
 }

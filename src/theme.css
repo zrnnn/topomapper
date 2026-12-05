@@ -56,8 +56,6 @@ button:disabled { cursor: not-allowed; }
   z-index:3100;
 }
 .studio-identity { display:flex; align-items:center; gap:14px; min-width:0; }
-.brand-terms { color:var(--color-primary); border-inline-start:1px solid var(--color-border-strong); padding-inline-start:14px; font-size:12px; font-weight:650; text-underline-offset:3px; white-space:nowrap; }
-.brand-terms:hover { color:var(--color-accent); }
 .studio-wordmark { display:block; height:53px; width:auto; max-width:100%; }
 .studio-help {
   display:flex; align-items:center; gap:7px; color:#3e503a; background:#e2e8d6;
@@ -319,7 +317,7 @@ body:has(.workspace-activity[open]) :is(#generationPanel[data-state=loading],#mo
 }
 .preview-stage { gap:10px; padding:12px; background:var(--color-canvas); }
 .preview-stage > .workspace-toolbar { position:absolute; top:18px; right:18px; z-index:610; }
-.preview-stage #preview3d { position:relative; inset:auto; flex:1 1 0; min-height:0; width:100%; border-radius:12px; overflow:hidden; background:var(--color-canvas); }
+.preview-stage #preview3d { position:relative; inset:auto; flex:1 1 0; min-height:0; width:100%; border-radius:12px; overflow:hidden; background:linear-gradient(180deg,#e1ddd2 0%,#f3efe6 40%,#ede8dd 54%,#e0d9cb 100%); }
 #previewArea { background:var(--color-canvas); border:1px solid #dad1c3; }
 .export-side { width:var(--sidebar-w); gap:0; padding:0; overflow:hidden; }
 .inspector-scroll { flex:1 1 auto; min-height:0; overflow:auto; padding:20px; scrollbar-width:thin; scrollbar-color:#ccbfab transparent; }
@@ -459,5 +457,4 @@ input[type=range]::-moz-range-progress,input[type=range]::-moz-range-thumb { bac
 @media (max-width:560px) {
   .studio-identity { flex-direction:column; align-items:flex-start; gap:1px; }
   .studio-identity .studio-wordmark { height:36px; }
-  .brand-terms { border:0; padding:0; font-size:11px; line-height:15px; }
 }

@@ -1,12 +1,14 @@
-import {MAX_MODEL_LINE_POINTS,maxModelWidth} from './area-plan.js';
+import {MAX_MODEL_LINE_POINTS,maxModelWidth,MIN_DETAIL_MM} from './area-plan.js';
 import {manifoldMesh} from './mesh.js';
 import {DEFAULT_PRINT_WIDTH,modelColor,ULTRA_MESH_RESOLUTION,validateModelSettings} from './model-settings.js';
 import {modelTerrain,waterFootprint} from './water-surface.js';
 import {repairMeshSeams} from './mesh-seams.js';
 import {pruneLandmarkFragments} from './landmark-solid.js';
-import {buildingMeshes} from './building-mesh.js';
+import {buildingMeshes,hillsideRoofs,MIN_ROOF_RISE_MM} from './building-mesh.js';
 import {neighborhoodHeights,hasHeightEvidence} from './estimated-height.js';
-import {clipBuildings,footprintArea,prepareBuildingLod,separateBuildingParts,printableCourtyards} from './buildings.js';
+import {clipBuildings,footprintArea,prepareBuildingLod,hasRoofCore,facadeSymbols,fitsPrint,separateBuildingParts,printableCourtyards} from './buildings.js';
+import {footprintBounds,footprintIndex} from './footprint-index.js';
+import {rectangleProbe} from './footprint-mask.js';
 import {coverageClearance} from './urban-blocks.js';
 import {attachSmallRoofs} from './neighborhood-layout.js';
 import {createGeometry,ringBounds} from './geometry.js';
@@ -35,6 +37,7 @@ export const MODEL_SURFACES = [
 function scaleRecords(records,scale,geometry) {
   return (records||[]).map(record=>{
     const scaled={...record,polygons:record.polygons.map(polygon=>polygon.map(ring=>ring.map(([x,y])=>[x*scale,y*scale])))};
+    if(record.pyramid)scaled.pyramid={...record.pyramid,base:record.pyramid.base.map(([x,y])=>[x*scale,y*scale])};
     if(record.landmarkModel){
       const {mesh,credit}=record.landmarkModel;
       const {minX,minY,maxX,maxY}=ringBounds(mesh.v);
@@ -46,6 +49,7 @@ function scaleRecords(records,scale,geometry) {
         const v=mesh.v.map(([x,y,z])=>[cx+(x*scale-cx)*widen,cy+(y*scale-cy)*widen,z*scale]);
         if(widen===1 || v.every(([x,y])=>x>=0&&y>=0&&x<=geometry.width&&y<=geometry.height&&geometry.contains(x,y))){
           scaled.landmarkModel={credit,mesh:pruneLandmarkFragments({v,t:mesh.t},MIN_PRINT_WIDTH_MM/2)};
+          if(record.landmarkModel.assetId?.startsWith('scan/'))scaled.landmarkModel.foundation=ringBounds(v);
         }else scaled.landmarkModel=null;
       }else scaled.landmarkModel=null;
     }
@@ -65,9 +69,22 @@ function filterMinDimension(records,minDimension) {
 // their facades are close enough and the space between them is free to print.
 function printableBuildings(buildings,scaled,scale,settings,detail){
   const minArea=settings.minBuildingArea;
+  // A vector feature can carry an entire row of disconnected roofs. Pass
+  // its sub-printable members through the same neighbor search as single roofs.
+  buildings=buildings.flatMap(b=>{
+    if(b.detailSource!=='vector'||b.landmark||b.landmarkModel||b.members||b.part||b.polygons.length<2)return [b];
+    const kept=[],small=[];
+    for(const polygon of b.polygons){
+      const piece={...b,polygons:[polygon],footprint:footprintArea(polygon)};
+      if(fitsPrint(piece,minArea,detail.minDimension))kept.push(polygon);
+      else small.push({...piece,id:b.id+'/roof/'+polygon[0][0].join(',')});
+    }
+    if(!small.length)return [b];
+    return kept.length?[{...b,polygons:kept},...small]:small;
+  });
   const lod=prepareBuildingLod(buildings,{minArea,minDimension:detail.minDimension,oriented:true,
     tolerance:detail.tolerance,maxBuildings:Infinity});
-  if(!lod.stats.omitted)return lod;
+
   const retained=new Set(lod.buildings.map(b=>b.id));
   let small=buildings.filter(b=>!retained.has(b.id)&&!b.members&&b.polygons.length===1&&b.polygons[0].length===1)
     .map(b=>({...b,footprint:footprintArea(b.polygons[0])}));
@@ -77,15 +94,47 @@ function printableBuildings(buildings,scaled,scale,settings,detail){
   let exclusions;
   function placement(hosts){
     let clear;
-    return (patch,host)=>{
+    return (patch,host,neighbor)=>{
       if(!patch.polygons[0][0].every(([x,y])=>x>=0&&x<=scaled.wMm&&y>=0&&y<=scaled.hMm&&geometry.isInShape(x,y)))return false;
       exclusions??={waterAreas:scaleRecords(source.waterAreas,scale),greenAreas:scaleRecords(source.greenAreas,scale),
         roadLines:scaledLines(source.roadLines),waterLines:scaledLines(source.waterLines),
         roadScale:settings.roadWidth,riverScale:settings.riverWidth};
       clear??=coverageClearance(scaled,hosts,exclusions);
-      return clear(patch,false,host,true);
+      return clear(patch,false,host,true,neighbor);
     };
   }
+  const clear=placement(lod.buildings);
+  const symbols=[];
+  let neighbors;
+  let replaced=0,unplaced=0;
+  lod.buildings=lod.buildings.flatMap(b=>{
+    if(b.landmarkModel||b.landmark||b.pyramid||b.part)return [b];
+    const polygons=b.polygons.flatMap(p=>{
+      if(hasRoofCore(p,MIN_DETAIL_MM))return [p];
+      for(const ring of [...facadeSymbols(p,detail.minDimension,minArea),...facadeSymbols(p,MIN_DETAIL_MM,minArea)]){
+        const patch={polygons:[[ring]]};
+        const meets=rectangleProbe(ring);
+        if(symbols.some(other=>meets(other.polygons)))continue;
+        if(!clear(patch,b)){
+          neighbors??=footprintIndex(lod.buildings,scaled.wMm,scaled.hMm);
+          const adjacent=[...neighbors(footprintBounds(patch))].filter(n=>n!==b&&meets(n.polygons));
+          const n=adjacent[0];
+          if(adjacent.length!==1||n.part||n.landmark||n.landmarkModel||n.height?.metres>=45||
+            n.polygons.length!==1||n.polygons[0].length!==1||!clear(patch,b,n))continue;
+        }
+        symbols.push(patch);replaced++;
+        return [[ring]];
+      }
+      unplaced++;
+      return [];
+    });
+    if(polygons.every((p,i)=>p===b.polygons[i])&&polygons.length===b.polygons.length)return [b];
+    return polygons.length?[{...b,polygons,footprint:polygons.reduce((n,p)=>n+footprintArea(p),0)}]:[];
+  });
+  const retainedPoints=lod.buildings.reduce((n,b)=>n+b.polygons.reduce((m,p)=>m+p.reduce((k,r)=>k+r.length,0),0),0);
+  lod.stats={...lod.stats,points:retainedPoints,omitted:lod.stats.omitted+lod.stats.shown-lod.buildings.length,
+    shown:lod.buildings.length,solidFacades:replaced,unplacedRims:unplaced};
+  if(!small.length)return lod;
   const pitch=Math.max(detail.blockSize,2,2*Math.sqrt(minArea));
   // Offset the grid to give footprints straddling its first cell edges
   // another opportunity. Already placed blocks become protected obstacles.
@@ -144,12 +193,13 @@ export function terrainReliefHeight(state,percent=100) {
 
 export function surfaceRise(surface,state,settings){
   if(!surface.rise)return 0;
-  return surface.rise*Math.max(state.wMm,state.hMm)/DEFAULT_PRINT_WIDTH*settings[surface.height]/100;
+  const rise=surface.rise*Math.max(state.wMm,state.hMm)/DEFAULT_PRINT_WIDTH;
+  return (surface.key==='roads'?Math.min(.4,rise):rise)*settings[surface.height]/100;
 }
 
 export function buildingMeshOptions(state,settings,surface,nearby){
   return {surface,nearby,variation:settings.heightVariation,buildingScale:settings.buildingHeight/100,fallbackHeight:settings.fallbackHeight,
-    minimumHeight:DEFAULT_STREET_RISE_MM*1.25*Math.max(state.wMm,state.hMm)/DEFAULT_PRINT_WIDTH};
+    minimumHeight:MIN_ROOF_RISE_MM};
 }
 
 function printableSurface(engine,section,keep){
@@ -313,10 +363,10 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
       progress({percent:18,detail:`Extruding ${input.buildings.length} building footprints`});
       const buildingOptions={...buildingMeshOptions(s,settings,profile.surface,input.nearbyHeights),engine,issues:footprintIssues};
       const buildings=buildingMeshes(s,input.buildings,buildingOptions);
-      const buildingSolids=[],landmarkSolids=[];
+      const buildingSolids=[],landmarkSolids=[],sloped=[];
       const started=performance.now();
       try{
-        for(const {mesh,landmark,credit,record} of buildings) {
+        for(const {mesh,landmark,credit,record,followsSlope} of buildings) {
           const solid=manifoldMesh(engine,mesh);
           if(solid.status()!=='NoError'||solid.isEmpty()){
             solid.delete();
@@ -326,6 +376,7 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
                 const fallbackSolid=manifoldMesh(engine,fallback.mesh);
                 if(fallbackSolid.status()==='NoError'&&!fallbackSolid.isEmpty()){
                   buildingSolids.push(fallbackSolid);
+                  if(fallback.followsSlope)sloped.push(fallbackSolid);
                   buildingFootprints.add(record);
                   printableBuildings.add(record);
                 }else{fallbackSolid.delete();footprintIssues.skipped++;}
@@ -341,6 +392,7 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
             landmarkSolids.push(solid);
           }else{
             buildingSolids.push(solid);
+            if(followsSlope)sloped.push(solid);
             buildingFootprints.add(record);
           }
           printableBuildings.add(record);
@@ -350,6 +402,7 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
         }
         if(buildingSolids.length||landmarkSolids.length){
           progress({detail:'Joining building solids…'});
+          if(sloped.length)buildingSolids.push(hillsideRoofs(engine,sloped,profile,buildingOptions.minimumHeight));
           landmarkBody=landmarkSolids.length?keep(Manifold.union(landmarkSolids)):null;
           buildingBody=keep(Manifold.union(landmarkBody?[...buildingSolids,landmarkBody]:buildingSolids));
         }

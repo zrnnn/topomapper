@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {mapProjection,parseMapStage} from '../src/lib/map-parser.js';
+import {metresPerPrintMm} from '../src/lib/print-detail.js';
+import {modelTerrain} from '../src/lib/water-surface.js';
 import init from 'manifold-3d';
 import JSZip from 'jszip';
 import {decodeLandmarkMesh,loadLandmarkModels,landmarkQuery} from '../src/lib/landmark-models.js';
 import {splitArea} from '../src/lib/area-plan.js';
 import {loadMapLayers} from '../src/lib/map-pipeline.js';
-import {buildModel,defaultModel} from '../src/lib/model.js';
+import {buildModel,defaultModel,modelInput} from '../src/lib/model.js';
 import {buildQuickModel} from '../src/lib/quick-model.js';
 import {exportModel} from '../src/lib/model-export.js';
 import {readParts} from './read-3mf-parts.js';
@@ -314,4 +318,93 @@ test('An OSM placement and slightly offset catalog copies resolve to one mesh wh
   const result=await loadLandmarkModels(state,{lookup:async()=>({elements:[linked]}),nearbySearch:async()=>({elements:directory}),
     signal:new AbortController().signal,budget:{bytes:0,maxBytes:90000},getEngine:()=>engine,fetchImpl:async()=>new Response(pyramidGlb())});
   assert.deepEqual(result.models.map(m=>m.id),['node/501','node/502']);
+});
+
+test('Giza publishes all three local scans during a provider outage and exports three tapered solids',async()=>{
+  const giza={...state,wMm:220,hMm:180,renderBbox:{sw:{lat:29.967,lng:31.123},ne:{lat:29.985,lng:31.146}}};
+  const sites=[
+    ['way/4420397',29.9791700,31.1342122,138.4,'ianicolo'],
+    ['way/4420396',29.97598955,31.13073655,141.1,'pierre391'],
+    ['way/4420398',29.97250955,31.12826095,61.8,'PolarNick239']
+  ];
+  let finishLookup,allEarly;
+  const waitLookup=new Promise(resolve=>{finishLookup=resolve;});
+  const early=new Promise(resolve=>{allEarly=resolve;});
+  const budget={bytes:0,maxBytes:0};
+  const work=loadLandmarkModels(giza,{signal:AbortSignal.timeout(10000),budget,getEngine:()=>engine,
+    lookup:async()=>{await waitLookup;return {elements:[]};},
+    fetchImpl:async url=>{
+      if(url.startsWith('file:'))return new Response(await readFile(new URL(url)));
+      throw Error('Map service offline');
+    },onModels:models=>{if(models.length===3)allEarly(models);}});
+  const earlyModels=await early;
+  finishLookup();
+  const result=await work;
+  assert.equal(result.retryable,true);
+  assert.deepEqual(result.models.map(m=>m.id),earlyModels.map(m=>m.id));
+  assert.equal(budget.bytes,0);
+
+  const project=mapProjection(giza),mm=metresPerPrintMm(giza.renderBbox,giza.wMm);
+  for(const [id,lat,lon,height,author] of sites){
+    const model=result.models.find(m=>m.id===id);
+    assert.ok(model.mesh.t.length>1000);
+    assert.ok(Math.abs(model.heightMetres-height)<1);
+    const [x,y]=project(lat,lon),box=model.bounds;
+    assert.ok(Math.abs(x-(box.minX+box.maxX)/2)<.01&&Math.abs(y-(box.minY+box.maxY)/2)<.01);
+    assert.ok(Math.abs(Math.max(...model.mesh.v.map(v=>v[2]))*mm-height)<1);
+    assert.ok(model.credit.includes(author));
+  }
+  const inputs=result.models.map(m=>({id:m.id,polygons:m.polygons,name:m.name,landmark:true,height:{metres:m.heightMetres,source:'model'},
+    landmarkModel:{mesh:m.mesh,assetId:m.assetId,credit:m.credit}}));
+  const render={...giza,osmData:{buildings:inputs}};
+  const settings={...defaultModel(),width:220,resolution:80,terrain:false,water:false,roads:false,green:false,rivers:false};
+  const quick=buildQuickModel(engine,render,settings);
+  const model=await buildModel(engine,render,settings);
+  assert.equal(quick.landmarkCount,3);
+  assert.equal(model.landmarkCount,3);
+  assert.equal(model.landmarkFallbacks,0);
+  const parts=await readParts(engine,model),solids=parts.get('Buildings').decompose();
+  try{
+    assert.equal(solids.length,3);
+    for(const solid of solids){
+      const {min,max}=solid.boundingBox();
+      const fraction=solid.volume()/max.reduce((vol,n,i)=>vol*(n-min[i]),1);
+      assert.equal(solid.status(),'NoError');
+      assert.ok(fraction>.27&&fraction<.46,'Each printed scan should taper from its base to its summit');
+    }
+  }finally{for(const solid of [...solids,...parts.values()])solid.delete();}
+  const stl=await exportModel(model,'stl');
+  assert.match(await stl.blob.slice(0,80).text(),/landmark-credits\.txt/);
+
+  // The elevation raster can already include the pyramid. Adding its scan
+  // should replace that bump; switching Buildings off should restore it.
+  const [x,y]=project(sites[0][1],sites[0][2]);
+  const cols=121,rows=101,h=Float32Array.from({length:cols*rows},(_,i)=>
+    Math.abs(i%cols*220/(cols-1)-x)<8&&Math.abs(Math.floor(i/cols)*180/(rows-1)-y)<8?130:0);
+  const raised={...render,terrainData:{cols,rows,h,delta:130}};
+  for(const buildings of [true,false]){
+    const options={...settings,terrain:true,buildings},owned=[];
+    try{
+      const terrain=modelTerrain(engine,modelInput(raised,options),options,{resolution:80,targetHeight:130/mm},
+        obj=>(owned.push(obj),obj));
+      const z=terrain.surface.heightAt(x,y);
+      assert.ok(buildings?Math.abs(z-settings.base)<.02:z>settings.base+8);
+    }finally{owned.reverse().forEach(obj=>obj.delete());}
+  }
+});
+
+test('A mapped satellite pyramid uses its sloping OSM roof while a normal building keeps its storeys',async()=>{
+  const geometry=[[1.0003,1.0004],[1.0007,1.0004],[1.0007,1.0008],[1.0003,1.0008],[1.0003,1.0004]]
+    .map(([lon,lat])=>({lon,lat}));
+  const tags={building:'yes',tomb:'pyramid',height:'21.2','roof:shape':'pyramidal','roof:height':'21.2'};
+  const settings={...defaultModel(),width:200,resolution:40,buildings:true,terrain:false,roads:false,water:false};
+  for(const tomb of ['pyramid',undefined]){
+    const osmData=parseMapStage([{type:'way',id:10,tags:{...tags,tomb},geometry}],state,'buildings');
+    const render={...state,osmData};
+    const model=await buildModel(engine,render,settings),parts=await readParts(engine,model),solid=parts.get('Buildings');
+    try{
+      const {min,max}=solid.boundingBox(),fraction=solid.volume()/max.reduce((v,n,i)=>v*(n-min[i]),1);
+      assert.ok(tomb?fraction<.48:fraction>.98);
+    }finally{for(const s of parts.values())s.delete();}
+  }
 });

@@ -1,0 +1,21 @@
+Giza pyramid models
+
+Great Pyramid of Giza (Khufu) — photogrammetry by ianicolo.
+https://sketchfab.com/3d-models/the-great-pyramid-of-giza-4a251113722f4d969b6cf2ca5f35c502
+
+Pyramid of Khafre — from Plateau de Gizeh by pierre391.
+https://sketchfab.com/3d-models/plateau-de-gizeh-b30a5047bd1e4b28a10e438df2bc1428
+
+Pyramid of Menkaure — photogrammetry by PolarNick239.
+https://sketchfab.com/3d-models/pyramid-of-menkaure-giza-pyramid-complex-egypt-b03835b1723c4395a50d0a8c54861c6b
+
+The three scans are licensed under Creative Commons Attribution 4.0.
+https://creativecommons.org/licenses/by/4.0/
+
+George Philippou's Inside Ancient Egypt provides the scans and their scale, level and orientation.
+https://github.com/GeorgePhilippou/inside-the-pyramids/tree/773018fc36a89d86ead1646873ced6fc55425a40
+
+Topomapper sampled the exterior surfaces in metres, cropped the surrounding ground, removed textures, simplified the surfaces and closed the bases for printing. The printable scan derivatives retain CC BY 4.0. Locations use OpenStreetMap ways 4420397, 4420396 and 4420398.
+https://www.openstreetmap.org/copyright
+
+Other landmarks, when present, have separate credits in Model details and the 3MF and OBJ exports. Codriver models are by Codriver / 9570-6198 Québec inc. under CC BY 4.0 (https://3d-assets.codriver.io/). Linked 3DMR assets are listed by model at https://3dmr.eu/.

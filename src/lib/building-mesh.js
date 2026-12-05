@@ -1,8 +1,11 @@
 import polygonClipping from 'polygon-clipping';
 import earcut, {flatten, deviation} from 'earcut';
-import {createTerrainSurface} from './mesh.js';
+import {createTerrainSurface,manifoldMesh} from './mesh.js';
+import {ringBounds} from './geometry.js';
 import {printDetail} from './print-detail.js';
 import {buildingRiseMm,hasHeightEvidence} from './estimated-height.js';
+
+export const MIN_ROOF_RISE_MM=.5;
 
 class TriangulationError extends Error {}
 
@@ -55,6 +58,25 @@ export function extrudeBuilding(polygon, bottom, top) {
   return mesh;
 }
 
+// Use the original apex even when the map frame cuts through the monument.
+// Intersecting with the clipped prism preserves the correct partial faces.
+function mappedPyramid(engine,prism,{base,fraction},top,rise){
+  const xs=base.map(p=>p[0]),ys=base.map(p=>p[1]);
+  const apex=[(Math.min(...xs)+Math.max(...xs))/2,(Math.min(...ys)+Math.max(...ys))/2,top];
+  const eaves=Math.max(0,top-rise*fraction);
+  const corners=base.flatMap(([x,y])=>[[x,y,0],[x,y,eaves]]);
+  const pyramid=engine.Manifold.hull([...corners,apex]);
+  let outline,clipped;
+  try{
+    outline=manifoldMesh(engine,prism);
+    clipped=pyramid.intersect(outline);
+    if(clipped.status()!=='NoError'||clipped.isEmpty())throw new TriangulationError('Pyramid footprint collapsed.');
+    const {numProp,vertProperties,triVerts}=clipped.getMesh();
+    return {v:Array.from({length:vertProperties.length/numProp},(_,i)=>Array.from(vertProperties.subarray(i*numProp,i*numProp+3))),
+      t:Array.from({length:triVerts.length/3},(_,i)=>Array.from(triVerts.subarray(i*3,i*3+3)))};
+  }finally{clipped?.delete();outline?.delete();pyramid.delete();}
+}
+
 function repairFootprint(polygon,roof,engine){
   let rings,repaired=[];
   try{
@@ -98,11 +120,11 @@ export function* buildingMeshes(state, buildings, options = {}) {
   if(!Number.isFinite(scale)||scale<0.1||scale>10||!Number.isFinite(fallback)||fallback<1||fallback>100) throw new Error('Check the building height settings.');
   const surface=options.surface??createTerrainSurface(state,options);
   if(!state.renderBbox)throw new Error('Generate the map again to establish building scale.');
-  const {metresPerMm,generalized}=printDetail(state);
+  const {metresPerMm}=printDetail(state);
   if(!Number.isFinite(metresPerMm)||metresPerMm<=0)throw new Error('Generate the map again to establish building scale.');
   const issues=options.issues??{repaired:0,skipped:0};
-  const minimum=Math.max(options.minimumHeight??0,generalized ? .2 : 0);
-  const heights={cityScale:generalized,variation:options.variation,nearby:options.nearby};
+  const minimum=options.minimumHeight??MIN_ROOF_RISE_MM;
+  const heights={scale,variation:options.variation,nearby:options.nearby};
   for(const building of buildings){
     if(building.landmarkModel){
       const {mesh,credit}=building.landmarkModel;
@@ -118,7 +140,8 @@ export function* buildingMeshes(state, buildings, options = {}) {
     const perRoof=building.detailSource==='vector'&&!building.osmRef&&!building.members&&building.polygons.length>1&&!hasHeightEvidence(building.height);
     const sharedRise=perRoof?0:buildingRiseMm(building,metresPerMm,fallback,minimum,heights);
     for(const polygon of building.polygons){
-      const height=scale*(perRoof?buildingRiseMm(building,metresPerMm,fallback,minimum,{...heights,polygon}):sharedRise);
+      const height=perRoof?buildingRiseMm(building,metresPerMm,fallback,minimum,{...heights,polygon}):sharedRise;
+      let followsSlope=false;
       const roof=(piece)=>{
         // A mapped height is measured from the lowest contact with the terrain.
         // Sample the actual smoothed mesh along the walls, including courtyards.
@@ -131,21 +154,50 @@ export function* buildingMeshes(state, buildings, options = {}) {
           }
         }
         if(!Number.isFinite(ground))throw new TriangulationError('Footprint has no valid terrain contact.');
-        return ground+height;
+        const top=ground+height;
+        if(building.pyramid||!options.engine||surface.rows===2&&surface.cols===2&&!surface.waterCeiling)return top;
+        // Bound every triangle touching the footprint, including interior crests.
+        // On nearly level ground a few microns of extra height avoid a union.
+        const bounds=ringBounds(piece[0]);
+        let ceiling=surface.waterCeiling?.(bounds)??-Infinity;
+        const r1=Math.min(surface.rows-1,Math.ceil(bounds.maxY/surface.stepY));
+        const c1=Math.min(surface.cols-1,Math.ceil(bounds.maxX/surface.stepX));
+        for(let r=Math.max(0,Math.floor(bounds.minY/surface.stepY));r<=r1;r++){
+          for(let c=Math.max(0,Math.floor(bounds.minX/surface.stepX));c<=c1;c++){
+            ceiling=Math.max(ceiling,surface.vertexHeight(r,c));
+          }
+        }
+        followsSlope ||= ceiling+minimum>top+.025;
+        return followsSlope?top:Math.max(top,ceiling+minimum);
       };
       try{
         const top=roof(polygon);
-        yield {record:building,mesh:extrudeBuilding(polygon,0,top),roof:top};
+        const prism=extrudeBuilding(polygon,0,top);
+        const mesh=building.pyramid&&options.engine?mappedPyramid(options.engine,prism,building.pyramid,top,height):prism;
+        yield {record:building,mesh,roof:top,followsSlope};
       }catch(error){
         if(!(error instanceof TriangulationError))throw error;
         const pieces=repairFootprint(polygon,roof,options.engine);
         if(pieces.length){
           issues.repaired++;
-          for(const piece of pieces)yield {record:building,...piece};
+          for(const piece of pieces)yield {record:building,...piece,followsSlope};
         }else issues.skipped++;
       }
     }
   }
+}
+
+// Only roofs which could intersect the hillside need this pass. One section
+// cuts the exact terrain triangles for the entire batch, including lake banks.
+export function hillsideRoofs(engine,solids,terrain,clearance){
+  const owned=[],keep=obj=>{owned.push(obj);return obj;};
+  try{
+    const roofs=keep(engine.Manifold.union(solids));
+    const outlines=keep(roofs.slice(.01));
+    const columns=keep(outlines.extrude(terrain.top+clearance+1));
+    const ground=keep(terrain.ground.translate([0,0,clearance]));
+    return columns.intersect(ground);
+  }finally{for(const obj of owned.reverse())obj.delete();}
 }
 
 export function buildBuildingMeshes(state,buildings,options){

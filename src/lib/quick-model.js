@@ -1,6 +1,7 @@
 import {modelInput,validateModelSettings,terrainReliefHeight,surfaceSections,layerBuilder,buildingMeshOptions,modelColor,MODEL_LAYERS,MATERIAL_INLAY_MM,BOTTOM_SKIN_MM} from './model.js';
 import {modelTerrain} from './water-surface.js';
-import {buildingMeshes} from './building-mesh.js';
+import {manifoldMesh} from './mesh.js';
+import {buildingMeshes,hillsideRoofs,MIN_ROOF_RISE_MM} from './building-mesh.js';
 import {roadPoints} from './road-style.js';
 import {previewBuffers} from './preview-buffers.js';
 
@@ -122,10 +123,22 @@ export function buildQuickModel(engine,state,settings,input,{displayOnly=false}=
   const owned=[],keep=object=>{owned.push(object);return object;};
   const footprintIssues={repaired:0,skipped:input.clippedFootprintIssues};
   let surface,modeledRelief,buildings;
+  const drawn=new Set();
   try{
     const terrain=modelTerrain(engine,input,settings,{resolution:Math.min(settings.resolution,80),targetHeight:reliefHeight},keep);
     surface=terrain.surface;modeledRelief=terrain.reliefHeight;bottomZ=terrain.bottomZ;
     buildings=settings.buildings?[...buildingMeshes(s,input.buildings,{...buildingMeshOptions(s,settings,surface,input.nearbyHeights),engine,issues:footprintIssues})]:[];
+    const sloped=buildings.filter(b=>b.followsSlope);
+    if(sloped.length){
+      const solids=sloped.map(b=>keep(manifoldMesh(engine,b.mesh)));
+      const skin=keep(hillsideRoofs(engine,solids,terrain,MIN_ROOF_RISE_MM));
+      const roofs=keep(engine.Manifold.union([...solids,skin]));
+      // Remove buried walls before displaying this batch as one roof surface.
+      const ceiling=roofs.boundingBox().max[2]+1;
+      const exposed=keep(roofs.intersect(terrain.band(()=>ceiling,z=>Math.max(bottomZ+BOTTOM_SKIN_MM,z-MATERIAL_INLAY_MM))));
+      add(solidMesh(exposed,true),'buildings');
+      for(const entry of sloped)drawn.add(entry.record);
+    }
     const buildingFootprints=new Set();
     for(const {record,landmark} of buildings)if(!landmark)buildingFootprints.add(record);
     const drape=layerBuilder(terrain,settings,keep,z=>z);
@@ -154,9 +167,9 @@ export function buildQuickModel(engine,state,settings,input,{displayOnly=false}=
   // Roofs and outside walls of an extrusion use at most three triangles
   // per outline vertex. Give the bounded footprint geometry its own share.
   triangleBudget+=3*Math.min(input.buildingStats.points,150000);
-  const drawn=new Set();
   let landmarkCount=0;
-  for(const {mesh:building,roof,landmark,record} of buildings){
+  for(const {mesh:building,roof,landmark,record,followsSlope} of buildings){
+    if(followsSlope)continue;
     drawn.add(record);
     if(landmark){landmarkCount++;add(building,'buildings');continue;}
     // The bottom of each ordinary extrusion is buried inside the ground.

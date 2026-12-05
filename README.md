@@ -7,7 +7,7 @@
 
 Turn a place into a map you can make. Draw a frame around a mountain, city or coastline, then create layered artwork for paper, a laser or a pen plotter, or a relief model for a 3D printer. Topomapper runs in your browser. The default data sources work without an account.
 
-**[Open Topomapper](https://zrnnn.github.io/topomapper/)** · [Illustrated beginner’s guide](https://zrnnn.github.io/topomapper/guide/) · [What's new in 0.7.3](docs/release-notes.md) · [All releases](https://github.com/zrnnn/topomapper/releases)
+**[Open Topomapper](https://zrnnn.github.io/topomapper/)** · [Illustrated beginner’s guide](https://zrnnn.github.io/topomapper/guide/) · [What's new in 0.7.4](docs/release-notes.md) · [All releases](https://github.com/zrnnn/topomapper/releases)
 
 **Making your first map?** Try the Matterhorn example with terrain relief, or frame a few streets in your own neighborhood. The **User guide** button opens a separate tab so you can follow along while keeping your place in the editor. It includes a Bambu Studio walkthrough, a two-spool color example, paper and plotter instructions, and answers to common loading, export and printing questions.
 
@@ -37,7 +37,7 @@ The loading dialog builds an animated little world while Topomapper gathers elev
 
 ![Layer selection for a 3D map, showing the terrain, water, roads and building switches](docs/images/layers.webp)
 
-For a mountain relief, start with terrain alone. For a city, enable buildings and the street classes you want. Automatic loading looks for landmark meshes by OSM link and geographic location, alongside original OpenStreetMap buildings. It can fill the remaining coverage with mapped vector footprints or simplified building groups. At the finished print size, individual roofs that meet the 0.4 mm width and selected minimum area keep their outlines. Closely spaced smaller roofs can share a printable block or join an adjacent ordinary roof where mapped streets, water and other buildings leave room. Changing the print width recalculates these groups. Model details reports how many footprints were grouped, joined or too small to place. Complex maps share a geometry budget based on footprint vertices. Coverage and measured heights vary by location.
+For a mountain relief, start with terrain alone. For a city, enable buildings and the street classes you want. Automatic loading looks for landmark meshes by OSM link and geographic location, alongside original OpenStreetMap buildings. It can fill the remaining coverage with mapped vector footprints or simplified building groups. At the finished print size, individual roofs that meet the 0.4 mm width and selected minimum area keep their outlines. Closely spaced smaller roofs can share a printable block or join an adjacent ordinary roof where mapped streets, water and other buildings leave room. Thin courtyard walls are thickened inward and small light wells can close. If a folded outline has no room for a 0.2 mm line, the model tries a solid block along its mapped facade. Model details reports any outlines that have no clear space. Changing the print width recalculates these groups. Model details reports how many footprints were grouped, joined or too small to place. Complex maps share a geometry budget based on footprint vertices. Coverage and measured heights vary by location.
 
 ## 4. Refine the preview
 
@@ -57,7 +57,7 @@ Set the finished print width, up to a **300 × 300 mm** footprint. **100% terrai
 
 ![Close-up of the Berlin city model with colored buildings, streets, parks and water in the 3D preview](docs/images/berlin-buildings.webp)
 
-Rivers follow the terrain. Each lake or reservoir stays level at its mapped elevation or an estimate from its shoreline. Identified seas and oceans use mean sea level. In the 3D preview and export, a narrow strip of terrain blends toward level water to reduce steps where elevation samples cross the shoreline. Colored features extend up to 1 mm into the ground. Measured building heights take priority. Where heights are missing, each footprint gets a repeatable estimate based on its size, building use and nearby mapped roofs. Under **Layer adjustments → Buildings**, set **Estimated height variation** to 0% for uniform estimates or 100% for the full range of 50–150% of the typical printable height. At city scale, the typical printable height is raised enough to show differences above the streets. **Model details** shows what the model contains.
+Rivers follow the terrain. Each lake or reservoir stays level at its mapped elevation or an estimate from its shoreline. Identified seas and oceans use mean sea level. In the 3D preview and export, a narrow strip of terrain blends toward level water to reduce steps where elevation samples cross the shoreline. Colored features extend up to 1 mm into the ground. Measured building heights take priority. Where heights are missing, each footprint gets a repeatable estimate based on its size, building use and nearby mapped roofs. Under **Layer adjustments → Buildings**, set **Estimated height variation** to 0% for uniform estimates or 100% for estimates from 50–150% of the typical real-world height. At the finished print scale, ordinary buildings rise at least 0.5 mm above local ground. Low roofs follow steep terrain where a level roof would disappear into a hillside. **Model details** shows what the model contains.
 
 ## 5. Export
 
@@ -98,6 +98,8 @@ For a laser or plotter, assign operations to the imported drawing layers and che
 ## Landmark models and credits
 
 The 3D preview and 3MF use the same landmark mesh. Model details show how many meshes made it into the print. Tall landmarks can be widened to the 0.4 mm minimum at city scale while keeping their scaled height. The map checks up to eight printable models per selection within its mesh and download budgets.
+
+The Giza example includes printable photogrammetry of Khufu, Khafre and Menkaure. Enable **Buildings** in 3D mode to see the scanned faces in the preview and print files. The scans load from the site before ordinary buildings and work for a custom selection around the same monuments. Other landmarks depend on available model coverage. [Scan authors, sources and licenses](static/landmark-credits.txt)
 
 The location index covers 576 building models from **Codriver / 9570-6198 Québec inc.** The app downloads the low-poly models for the selected area and adapts them for printing. The source models are © 2026 Codriver and contributors, licensed under CC BY 4.0. Geographic placement is © OpenStreetMap contributors (ODbL). Individual model credits are included in the 3MF. [Model library](https://3d-assets.codriver.io/) · [Source manifests and coordinates](https://github.com/codriver-io/codriver-3d-assets/tree/e9619339dd3d74d81cb87302e4692082e0c3dbff/public/models/buildings) · [Model license](https://creativecommons.org/licenses/by/4.0/) · [OpenStreetMap copyright](https://www.openstreetmap.org/copyright)
 

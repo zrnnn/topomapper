@@ -1,5 +1,6 @@
+import {onMappedFootprint} from './footprint-mask.js';
 import {footprintBounds,footprintIndex} from './footprint-index.js';
-import {facadeFrame} from './building-shapes.js';
+import {boxRing,facadeFrame} from './building-shapes.js';
 import polygonClipping from 'polygon-clipping';
 import {simplifyPolyline,ringBounds} from './geometry.js';
 import {lineRings} from './road-style.js';
@@ -30,6 +31,25 @@ const same = (a,b) => Math.hypot(a[0]-b[0],a[1]-b[1]) < 1e-6;
 const area = ring => ring.reduce((sum,p,i)=>{const q=ring[(i+1)%ring.length];return sum+p[0]*q[1]-q[0]*p[1];},0)/2;
 export const footprintArea = polygon => Math.max(0,Math.abs(area(polygon[0]||[]))-polygon.slice(1).reduce((sum,ring)=>sum+Math.abs(area(ring)),0));
 
+// A wide end of a block can hide a hairline wall from an area/perimeter test.
+function boundariesNear(a,b,width){
+  const limit=width*width;
+  function near(points,edges){
+    for(let i=1;i<edges.length;i++){
+      const [x,y]=edges[i-1],[u,v]=edges[i],dx=u-x,dy=v-y,len=dx*dx+dy*dy;
+      const left=Math.min(x,u)-width,right=Math.max(x,u)+width;
+      const top=Math.min(y,v)-width,bottom=Math.max(y,v)+width;
+      for(const [px,py] of points){
+        if(px<left||px>right||py<top||py>bottom)continue;
+        const t=len?Math.max(0,Math.min(1,((px-x)*dx+(py-y)*dy)/len)):0;
+        if((px-x-t*dx)**2+(py-y-t*dy)**2<limit)return true;
+      }
+    }
+    return false;
+  }
+  return near(a,b)||near(b,a);
+}
+
 // Work in final print millimetres, before subtracting retained building parts.
 // Keep the exterior fixed. Tiny light wells can close, while a large court in a
 // thin perimeter block only gives up enough room for a printable roof band.
@@ -41,21 +61,61 @@ export function printableCourtyards(building, width) {
     if(polygon.length<2)return polygon;
     const [outer,...holes]=polygon;
     const thin=2*footprintArea(polygon)<width*polygon.reduce((sum,r)=>sum+perimeter(r),0);
-    if(!thin && holes.every(printable))return polygon;
     const kept=holes.filter(printable);
-    if(!thin || !kept.length)return [outer,...kept];
-    const collar=lineRings([{points:outer,widthMm:2*width}]).map(r=>[r]);
-    try {
-      const interior=polygonClipping.difference(kept.map(r=>[r]),...collar);
-      // Reconstruct from the exterior so islands inside a complex court keep
-      // their topology. Leave ambiguous input to the usual footprint repair.
-      if(interior.some(p=>p.length!==1))return polygon;
-      const courts=interior.map(p=>p[0]).filter(printable);
-      return [outer,...courts.map(r=>area(r)*area(outer)>0?r.reverse():r)];
+    if(!kept.length)return [outer];
+    const collar=ring=>lineRings([{points:ring,widthMm:2*width}]).map(r=>[r]);
+    let exterior;
+    const courts=[];
+    try{
+      for(const hole of kept){
+        const cutters=[];
+        if(thin||boundariesNear(hole,outer,width/2))cutters.push(...(exterior??=collar(outer)));
+        for(const other of kept){
+          if(other!==hole&&boundariesNear(hole,other,width/2))cutters.push(...collar(other));
+        }
+        if(!cutters.length){courts.push(hole);continue;}
+        for(const pocket of polygonClipping.difference([hole],...cutters)){
+          if(pocket.length!==1)return polygon;
+          const ring=pocket[0];
+          if(printable(ring))courts.push(area(ring)*area(outer)>0?ring.reverse():ring);
+        }
+      }
+      return courts.length===holes.length&&courts.every((r,i)=>r===holes[i])?polygon:[outer,...courts];
     }catch{return polygon;}
   });
   if(polygons.every((p,i)=>p===building.polygons[i]))return building;
   return {...building,polygons,footprint:polygons.reduce((n,p)=>n+footprintArea(p),0)};
+}
+
+// Concave courtyard fragments can have a large bounding box but no room for
+// even one extrusion. Remove a half-line margin to test the actual roof.
+export function hasRoofCore(polygon,width){
+  const [outer]=polygon;
+  const perimeter=polygon.reduce((sum,r)=>sum+r.slice(1).reduce((n,p,i)=>n+Math.hypot(p[0]-r[i][0],p[1]-r[i][1]),0),0);
+  if(footprintArea(polygon)>width*perimeter)return true;
+  const {minX,maxX,minY,maxY}=ringBounds(outer);
+  const mid=[(minX+maxX)/2,(minY+maxY)/2];
+  if(onMappedFootprint([polygon],...mid)&&polygon.every(r=>!boundariesNear([mid],r,width/2)))return true;
+  try{
+    const margins=lineRings(polygon.map(points=>({points,widthMm:width})));
+    const core=polygonClipping.difference(polygon,...margins.map(r=>[r]));
+    return core.some(p=>footprintArea(p)>1e-6);
+  }catch{return false;}
+}
+
+// Stay along a real facade. Widening a whole bounding box could cover the
+// street or the entire middle of a U-shaped block.
+export function facadeSymbols(polygon,width,minArea){
+  const outer=polygon[0],areaMm2=footprintArea(polygon);
+  const edges=outer.slice(1).map((q,i)=>({p:outer[i],q,length:Math.hypot(q[0]-outer[i][0],q[1]-outer[i][1])}));
+  return edges.sort((a,b)=>b.length-a.length).slice(0,8).filter(e=>e.length>=width).map(({p,q,length})=>{
+    const frame=facadeFrame([p,q]);
+    const depth=width;
+    const span=Math.min(length,Math.max(width,areaMm2/depth));
+    if(span*depth+1e-8<minArea)return null;
+    const middle=area(outer)>0?depth/4:-depth/4;
+    return boxRing((length-span)/2,middle-depth/2,(length+span)/2,middle+depth/2).map(frame.world);
+  }).filter(Boolean);
 }
 
 export function isLandmark(tags) {
@@ -121,7 +181,7 @@ export function prepareBuildingLod(buildings,{minArea=.5,minDimension=0,toleranc
   }).sort(compareBuildings);
   const selected=spread&&candidates.length>maxBuildings?distributedBuildings(candidates,spread):candidates;
   const limited=selected.slice(0,maxBuildings).map(building=>({...building,polygons:building.polygons.map(polygon=>polygon.map(ring=>{
-    if(ring.length<=5||tolerance<=0||building.coverageExtended||building.detailSource==='urban')return ring;
+    if((oriented&&polygon.length>1)||ring.length<=5||tolerance<=0||building.coverageExtended||building.detailSource==='urban')return ring;
     const open=ring.slice(0,-1), simplified=simplifyPolyline(open,tolerance);
     return simplified.length>=3?simplified.concat([simplified[0]]):ring;
   }))}));
@@ -344,7 +404,16 @@ export function parseBuildings(elements, project, attributes) {
     const id=`${element.type}/${element.id}`;
     if(seen.has(id) || !polygons.length) return;
     seen.add(id);
-    result.push({id,polygons,height:buildingHeight(element.tags),...buildingUse(element.tags),landmark:isLandmark(element.tags),name:String(element.tags?.name || 'Building'),...attributes?.(element.tags)});
+    const tags=element.tags,height=buildingHeight(tags);
+    // Keep the original base for clipped frames. A conventional building with
+    // a pyramidal roof can have vertical storeys all the way up to its eaves.
+    let pyramid;
+    if(tags?.tomb==='pyramid'&&tags['roof:shape']==='pyramidal'&&height.source==='height'&&
+       polygons.length===1&&polygons[0].length===1&&polygons[0][0].length<=17){
+      const roof=buildingHeight({height:tags['roof:height']});
+      pyramid={base:polygons[0][0].slice(0,-1),fraction:roof.source==='height'?Math.min(1,roof.metres/height.metres):1};
+    }
+    result.push({id,polygons,height,...(pyramid?{pyramid}:{}),...buildingUse(element.tags),landmark:isLandmark(element.tags),name:String(element.tags?.name || 'Building'),...attributes?.(element.tags)});
   };
   // Relations first: suppress duplicate outer ways only when a valid relation is retained.
   for(const element of elements) {

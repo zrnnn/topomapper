@@ -166,7 +166,7 @@ function positionedModel(element,mesh,state){
   const geometry=createGeometry(state);
   if(ring.some(([x,y])=>x<0||x>state.wMm||y<0||y>state.hMm||!geometry.isInShape(x,y)))throw new Error('Landmark crosses the selected frame');
   if(Math.max(Math.min(maxX-minX,maxY-minY),sourceHeight*size/metres)<MIN_PRINT_WIDTH_MM)throw new Error('Landmark is below the print detail limit');
-  return {id:`${element.type}/${element.id}`,original,polygons:mesh.outline?.length?mesh.outline.map(p=>p.map(r=>r.map(xy))):[[ring]],mesh:{v,t:mesh.t},heightMetres:sourceHeight*size,reconstructed:mesh.reconstructed};
+  return {id:element.type==='scan'?element.osmId:`${element.type}/${element.id}`,original,polygons:mesh.outline?.length?mesh.outline.map(p=>p.map(r=>r.map(xy))):[[ring]],mesh:{v,t:mesh.t},heightMetres:sourceHeight*size,reconstructed:mesh.reconstructed};
 }
 
 // A response counts as coverage only after the provider returns the complete
@@ -247,10 +247,11 @@ export async function loadLandmarkModels(state,{lookup,getEngine,signal,deadline
     assetHosts.set(key,source);
     try{
       if(!assets.has(id)){
-        const cacheKey=element.type==='codriver'?url:'3dmr-glb:'+id;
+        const bundled=element.type==='scan';
+        const cacheKey=bundled||element.type==='codriver'?url:'3dmr-glb:'+id;
         let bytes=await cachedBytes(cacheKey),downloaded=false;
         if(!bytes){
-          if(budget.bytes>=budget.maxBytes)throw new Error('Landmark download budget reached');
+          if(!bundled&&budget.bytes>=budget.maxBytes)throw new Error('Landmark download budget reached');
           if(Date.now()<(cooldown.get(source)??0))throw Object.assign(new Error(source+' is cooling down'),{transient:true});
           progress(`Loading landmark model for ${name}`);
           const transfer=AbortSignal.any([signal,AbortSignal.timeout(25000)]);
@@ -263,7 +264,7 @@ export async function loadLandmarkModels(state,{lookup,getEngine,signal,deadline
             void response.body?.cancel().catch(()=>{});
             throw Object.assign(new Error(`${source} returned HTTP ${response.status}`),{transient});
           }
-          try{bytes=await readBounded(response,{maxBytes:MAX_ASSET_BYTES,budget,signal:transfer,onProgress:p=>progress(downloadDetail(url,p))});}
+          try{bytes=await readBounded(response,{maxBytes:bundled?160*1024:MAX_ASSET_BYTES,budget:bundled?undefined:budget,signal:transfer,onProgress:p=>progress(downloadDetail(url,p))});}
           catch(error){
             if(error instanceof TypeError)throw Object.assign(new Error('Landmark transfer interrupted'),{transient:true,cause:error});
             throw error;
@@ -302,12 +303,14 @@ export async function loadLandmarkModels(state,{lookup,getEngine,signal,deadline
     }
   }
   // The bundled index is available before either remote discovery request.
-  // Start its best two candidates, leaving room for linked OSM placements.
+  // Publish local scans first, then start two remote catalog candidates.
   let earlyModels;
   const [firstSearch,nearby]=await Promise.all([
     discoverLandmarks(state.renderBbox,searchOptions),
     nearbySearch(state,{signal,budget,fetchImpl,onCatalog:elements=>{
-      earlyModels=placeCandidates(elements.slice(0,2),true);
+      const scans=elements.filter(el=>el.type==='scan');
+      const remote=elements.filter(el=>el.type!=='scan').slice(0,2);
+      earlyModels=placeCandidates([...scans,...remote],true);
     }})
   ]);
   await earlyModels;

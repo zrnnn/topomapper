@@ -97,7 +97,6 @@
     <a class="top-brand" href={base + '/'} aria-label="Topomapper home">
       <img class="studio-wordmark" src={base+'/wordmark.svg'} width="417" height="96" alt="" />
     </a>
-    <a class="brand-terms" href={base + '/terms.txt'} target="_blank" rel="noopener noreferrer">Noncommercial use</a>
   </div>
   <a class="studio-help" href={base + '/guide/'} aria-haspopup="dialog" on:click={openGuide}>
     <BookOpen size={19} aria-hidden="true" /><span>User guide</span>
@@ -707,7 +706,7 @@
 
 
       <details class="source-details"><summary>Loading details</summary><p id="loadMetrics" class="status-text">Waiting for area data.</p><span class="status-text">Vector tile sources include OpenFreeMap / OpenMapTiles and VersaTiles / Shortbread. Map data © OpenStreetMap contributors.</span></details>
-      <details class="source-details"><summary>Data sources & credits</summary><div class="status-text">Data: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener noreferrer">Mapzen terrain source credits</a> · <a href="https://mapterhorn.com/attribution/" target="_blank" rel="noopener noreferrer">Mapterhorn terrain credits</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>. Keep source credits with published exports.</div></details>
+      <details class="source-details"><summary>Data sources & credits</summary><div class="status-text">Data: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener noreferrer">Mapzen terrain source credits</a> · <a href="https://mapterhorn.com/attribution/" target="_blank" rel="noopener noreferrer">Mapterhorn terrain credits</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>. <a href={base + '/landmark-credits.txt'} target="_blank" rel="noopener noreferrer">Giza scan authors and licenses</a>. Keep source credits with published exports.</div></details>
 
 
       </div>

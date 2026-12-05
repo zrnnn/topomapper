@@ -180,6 +180,33 @@ function lowestLand(solid,topID,low){
   return low;
 }
 
+// A surface DEM can contain the monument itself. Estimate the platform from
+// the four sides outside the scan, then seat the scan on that platform once.
+function gradeFoundations(grid,{rows,cols,stepX,stepY},foundations,state,geometry){
+  for(const {minX,maxX,minY,maxY} of foundations){
+    const span=Math.min(maxX-minX,maxY-minY);
+    if(span<2*Math.max(stepX,stepY))continue;
+    const inset=span*.08,samples=[];
+    for(const t of [.125,.375,.625,.875]){
+      const x=minX+t*(maxX-minX),y=minY+t*(maxY-minY);
+      for(const [px,py] of [[x,minY-inset],[x,maxY+inset],[minX-inset,y],[maxX+inset,y]])
+        samples.push(geometry.getZInterpolated(px/state.wMm,py/state.hMm));
+    }
+    samples.sort((a,b)=>a-b);
+    const level=(samples[7]+samples[8])/2;
+    const blend=Math.max(inset,stepX,stepY);
+    for(let r=Math.max(0,Math.floor((minY-blend-stepY)/stepY));r<=Math.min(rows-1,Math.ceil((maxY+blend+stepY)/stepY));r++){
+      for(let c=Math.max(0,Math.floor((minX-blend-stepX)/stepX));c<=Math.min(cols-1,Math.ceil((maxX+blend+stepX)/stepX));c++){
+        const x=c*stepX,y=r*stepY;
+        const distance=Math.max(0,minX-x-stepX,x-maxX-stepX,minY-y-stepY,y-maxY-stepY);
+        const weight=Math.max(0,1-distance/blend);
+        const i=r*cols+c;
+        grid[i]+=(level-grid[i])*weight;
+      }
+    }
+  }
+}
+
 // Replace complete vertical columns so high DEM samples cannot break through
 // the water, and low DEM samples receive ground beneath the thin colored skin.
 export function modelTerrain(engine,input,settings,options,keep){
@@ -192,9 +219,12 @@ export function modelTerrain(engine,input,settings,options,keep){
   const demStep=Math.max(s.wMm/Math.max(1,s.terrainData.cols-1),s.hMm/Math.max(1,s.terrainData.rows-1));
   const printStep=Math.max(s.wMm,s.hMm)/Math.min(settings.resolution,80);
   const bankWidth=Math.min(4,Math.max(.8,1.5*printStep,2*demStep));
-  const conditionGrid=bodies.length&&options.targetHeight>.2
-    ?(grid,spacing)=>gradeShoreline(grid,spacing,bodies,geometry.getClipPolygon(),bankWidth,scale)
-    :undefined;
+  const foundations=[];
+  for(const building of input.buildings)if(building.landmarkModel?.foundation)foundations.push(building.landmarkModel.foundation);
+  const conditionGrid=(grid,spacing)=>{
+    if(foundations.length)gradeFoundations(grid,spacing,foundations,s,geometry);
+    if(bodies.length&&options.targetHeight>.2)gradeShoreline(grid,spacing,bodies,geometry.getClipPolygon(),bankWidth,scale);
+  };
   const mesh=buildTerrainMesh(s,{...options,base,conditionGrid});
   const groups=new Map();
   for(const body of bodies){
@@ -258,7 +288,11 @@ export function modelTerrain(engine,input,settings,options,keep){
   let surface=mesh.surface;
   if(changed){
     const lookup=footprintIndex(bodies,s.wMm,s.hMm);
-    surface={...mesh.surface,heightAt(x,y){
+    surface={...mesh.surface,waterCeiling(bounds){
+      let z=-Infinity;
+      for(const body of lookup(bounds))z=Math.max(z,body.level);
+      return z;
+    },heightAt(x,y){
       for(const body of lookup({minX:x-1e-8,minY:y-1e-8,maxX:x+1e-8,maxY:y+1e-8})){
         if(onMappedFootprint(body.polygons,x,y))return body.level;
       }

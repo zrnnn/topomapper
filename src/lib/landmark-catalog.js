@@ -9,6 +9,13 @@ const revision='e9619339dd3d74d81cb87302e4692082e0c3dbff';
 const library='https://raw.githubusercontent.com/codriver-io/codriver-3d-assets/'+revision+'/public/models/buildings/';
 const license='https://creativecommons.org/licenses/by/4.0/';
 const searchLimit=128*1024;
+// These local printable scans retain the present-day faces. Coordinates are
+// the centres of their mapped OSM outlines, independent of the Giza preset.
+const pyramidScans=[
+  {id:'khufu',way:4420397,name:'Great Pyramid of Giza (Khufu)',lat:29.9791700,lon:31.1342122,author:'ianicolo',url:new URL('./landmarks/khufu.glb',import.meta.url).href},
+  {id:'khafre',way:4420396,name:'Pyramid of Khafre',lat:29.97598955,lon:31.13073655,author:'pierre391',url:new URL('./landmarks/khafre.glb',import.meta.url).href},
+  {id:'menkaure',way:4420398,name:'Pyramid of Menkaure',lat:29.97250955,lon:31.12826095,author:'PolarNick239',url:new URL('./landmarks/menkaure.glb',import.meta.url).href}
+];
 function locationRows(bytes){
   const data=JSON.parse(new TextDecoder().decode(bytes));
   if(!Array.isArray(data))throw new Error('Invalid location search response');
@@ -19,6 +26,11 @@ function locationRows(bytes){
 }
 const catalogCredit=name=>name+' by Codriver / 9570-6198 Québec inc., CC BY 4.0 ('+license+'), https://3d-assets.codriver.io/ · placement © OpenStreetMap contributors · adapted for printing';
 export function landmarkAsset(element){
+  if(element.type==='scan'){
+    const scan=pyramidScans.find(row=>row.id===element.id);
+    return {id:'scan/'+scan.id,url:scan.url,source:'Giza photogrammetry',
+      credit:scan.name+' scan by '+scan.author+', CC BY 4.0 ('+license+'), aligned by George Philippou, adapted for printing by Topomapper · https://zrnnn.github.io/topomapper/landmark-credits.txt'};
+  }
   if(element.type==='codriver')return {id:'codriver/'+element.id,url:library+element.id+'-far.glb',source:'Codriver',credit:catalogCredit(element.tags.name)};
   const id=element.tags['3dmr'];
   return {id,url:'https://3dmr.eu/api/model/'+id,source:'3D Model Repository',credit:'3D Model Repository · '+(element.tags.name||'Landmark '+id)+' (https://3dmr.eu/model/'+id+', adapted for printing)'};
@@ -33,6 +45,9 @@ export async function nearbyLandmarks(state,{signal,budget,fetchImpl,onCatalog})
     if(inside(y,x))elements.push({type:'codriver',id,lat:y,lon:x,tags:{name},height});
   }
   elements.sort((a,b)=>b.height-a.height||a.id.localeCompare(b.id));
+  const scans=pyramidScans.filter(row=>inside(row.lat,row.lon)).map(({id,way,name,lat,lon})=>
+    ({type:'scan',id,osmId:'way/'+way,lat,lon,tags:{name}}));
+  elements.unshift(...scans);
   onCatalog?.(elements.slice());
   const range=Math.ceil(Math.hypot(ne.lat-sw.lat,(ne.lng-sw.lng)*Math.cos(lat*Math.PI/180))*55800);
   const body=JSON.stringify({lat,lon,range,format:['id','latitude','longitude','title'],page:1});

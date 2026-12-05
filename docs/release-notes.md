@@ -1,4 +1,11 @@
-# Topomapper 0.7.3
+# Topomapper 0.7.4
+
+- Buildings use the finished map scale. Ordinary roofs have a 0.5 mm minimum rise above local terrain. Hillside prints keep their uphill walls, and dense cities keep a clearer distinction between low blocks and towers.
+- Narrow courtyard walls are checked locally. Small roofs in a multipart vector feature can join adjacent printable blocks where roads and water leave space. Larger courtyards stay open.
+- The Giza example includes printable scans of Khufu, Khafre and Menkaure. Their source credits travel with the 3MF. Other mapped pyramids with a suitable footprint can use tapered sides.
+- The 3D viewer has a warm horizon and a softer shadow below the map. Use terms remain available at area selection, export and in the guide.
+
+## Topomapper 0.7.3
 
 - City previews reuse completed map tiles across mirrors and retries. When a provider stalls, the available layers can still be previewed and exported. Continue loading original buildings to fill missing districts.
 - The 2D preview and vector exports share prepared artwork. Dense city maps retain building footprints across the selection, and lakes, islands and river outlines have dedicated geometry checks.

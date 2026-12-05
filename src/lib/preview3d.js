@@ -17,10 +17,11 @@ export function createModelPreview(container,onZoom=()=>{}) {
   scene.add(new THREE.HemisphereLight(0xfffcf4,0xa8aba0,1.8));
   const light=new THREE.DirectionalLight(0xfff8ea,2);
   light.castShadow=true;
+  light.shadow.radius=2.5;
   const shadowSize=container.clientWidth<700?1024:2048;
   light.shadow.mapSize.set(shadowSize,shadowSize);
   scene.add(light,light.target);
-  const floor=new THREE.Mesh(new THREE.PlaneGeometry(1,1),new THREE.ShadowMaterial({opacity:.16,depthWrite:false}));
+  const floor=new THREE.Mesh(new THREE.PlaneGeometry(1,1),new THREE.ShadowMaterial({opacity:.115,depthWrite:false}));
   floor.receiveShadow=true;
   scene.add(floor);
   let object,displayLayers,fitDistance=0;
@@ -100,7 +101,7 @@ export function createModelPreview(container,onZoom=()=>{}) {
       light.shadow.camera.updateProjectionMatrix();
       light.shadow.normalBias=r*.00028;
       light.shadow.bias=-.00006;
-      floor.position.set(center.x,center.y,geometry.boundingBox.min.z-r*.0005);
+      floor.position.set(center.x,center.y,geometry.boundingBox.min.z-THREE.MathUtils.clamp(r*.012,.6,2.4));
       floor.scale.setScalar(5*r);
       renderer.shadowMap.needsUpdate=true;
       scene.add(object);

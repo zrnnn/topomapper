@@ -48,10 +48,10 @@ export function coverageClearance(state,buildings,exclusions){
   const hard=obstacles(state,buildings,{...exclusions,greenAreas:[]});
   const vegetation=footprintIndex(exclusions.greenAreas,state.wMm,state.hMm);
   const shore=footprintIndex(exclusions.waterAreas,state.wMm,state.hMm);
-  return (patch,observedInOSM=false,host=null,addition=false)=>{
+  return (patch,observedInOSM=false,host=null,addition=false,neighbor=null)=>{
     const bounds=footprintBounds(patch);
     const meets=rectangleProbe(patch.polygons[0][0]);
-    const intersects=record=>record.owner!==host&&meets(record.polygons);
+    const intersects=record=>record.owner!==host&&record.owner!==neighbor&&meets(record.polygons);
     try{
       if([...hard(bounds)].some(intersects))return false;
       // The printed water layer closes sub-nozzle shoreline gaps with a
