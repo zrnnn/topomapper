@@ -1,3 +1,4 @@
+import {tiled} from './print-layout.js';
 import * as THREE from 'three';
 import {linearColor,previewBuffers} from './preview-buffers.js';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
@@ -25,18 +26,22 @@ export function createModelPreview(container,onZoom=()=>{}) {
   renderer.setPixelRatio(Math.min(devicePixelRatio,2));
   renderer.setClearAlpha(0);
   renderer.shadowMap.enabled=true;
-  renderer.shadowMap.type=THREE.PCFShadowMap;
+  const blurShadows=renderer.extensions.has('EXT_color_buffer_float');
+  renderer.shadowMap.type=blurShadows?THREE.VSMShadowMap:THREE.PCFShadowMap;
   renderer.shadowMap.autoUpdate=false;
   container.replaceChildren(renderer.domElement);
   renderer.domElement.setAttribute('aria-label','3D model. Drag to orbit, scroll to zoom.');
   const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(38,1,.1,1000);
   camera.up.set(0,0,1);
   const controls=new OrbitControls(camera,renderer.domElement);
-  scene.add(new THREE.HemisphereLight(0xfffcf4,0xa8aba0,1.8));
-  const light=new THREE.DirectionalLight(0xfff8ea,2);
+  controls.maxPolarAngle=Math.PI/2;
+  // Pan across the map so the orbit pivot stays above the floor at every zoom.
+  controls.screenSpacePanning=false;
+  scene.add(new THREE.HemisphereLight(0xfffcf4,0xa8aba0,1.67));
+  const light=new THREE.DirectionalLight(0xfff8ea,2.14);
   light.castShadow=true;
-  light.shadow.radius=2.5;
-  const shadowSize=container.clientWidth<700?1024:2048;
+  const shadowSize=container.clientWidth<700?512:1024;
+  light.shadow.radius=shadowSize*(blurShadows ? .009 : .006);
   light.shadow.mapSize.set(shadowSize,shadowSize);
   scene.add(light,light.target);
   const floor=studioFloor();
@@ -111,6 +116,22 @@ export function createModelPreview(container,onZoom=()=>{}) {
       geometry.computeVertexNormals();
       geometry.computeBoundingSphere();
       object=new THREE.Mesh(geometry,new THREE.MeshStandardMaterial({vertexColors:true,roughness:.85,metalness:0,flatShading:true}));
+      if(tiled(next.layout)){
+        const counts=new THREE.Vector2(next.layout.columns,next.layout.rows);
+        const size=new THREE.Vector2(next.width,next.height);
+        object.material.onBeforeCompile=shader=>{
+          shader.uniforms.tileCounts={value:counts};shader.uniforms.mapSizeMm={value:size};
+          shader.vertexShader='varying vec2 tilePosition;\n'+shader.vertexShader.replace('#include <begin_vertex>',
+            '#include <begin_vertex>\n tilePosition=position.xy;');
+          shader.fragmentShader='varying vec2 tilePosition; uniform vec2 tileCounts; uniform vec2 mapSizeMm;\n'+shader.fragmentShader.replace('#include <color_fragment>',`
+            #include <color_fragment>
+            vec2 cell=tilePosition*tileCounts/mapSizeMm;
+            vec2 seam=floor(cell+0.5);
+            vec2 interior=step(vec2(0.5),seam)*step(seam,tileCounts-0.5);
+            vec2 edge=interior*(1.0-smoothstep(vec2(0.0),max(fwidth(cell)*1.3,vec2(0.00001)),abs(cell-seam)));
+            diffuseColor.rgb*=1.0-0.38*max(edge.x,edge.y);`);
+        };
+      }
       object.castShadow=object.receiveShadow=true;
       geometry.computeBoundingBox();
       const {center,radius}=geometry.boundingSphere,r=Math.max(1,radius);

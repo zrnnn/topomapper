@@ -148,6 +148,20 @@ try {
   }
   await step('3d');
   await page.waitForFunction(()=>document.querySelector('#modelTitle').textContent.includes('Quick preview ready'));
+  const orbitCanvas=page.locator('#preview3d canvas');
+  const bounds=await orbitCanvas.boundingBox();
+  const x=bounds.x+bounds.width/2,y=bounds.y+bounds.height/2;
+  const tiltDown=async()=>{
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x,y-bounds.height*.19,{steps:5});
+    await page.mouse.up();
+    return orbitCanvas.screenshot();
+  };
+  const initialView=await orbitCanvas.screenshot(),horizon=await tiltDown();
+  assert.ok(!initialView.equals(horizon),'Dragging tilts the map toward the horizon');
+  assert.ok(horizon.equals(await tiltDown()),'A second downward tilt stays at the horizon');
+  await click('#previewZoomFit');
   assert.deepEqual(await page.locator('#model-resolution option').allTextContents(),['Draft','Balanced','Fine','Ultra']);
   const meshQuality=page.locator('#model-resolution');
   assert.equal(await meshQuality.getAttribute('aria-describedby'),'modelResolutionHelp');
@@ -389,6 +403,7 @@ try {
   await step('export');
   assert.ok(await page.locator('#prepareExportModel').isVisible());
   assert.equal(await page.locator('#exportStatusLabel').textContent(),'Ready to prepare');
+  assert.match(await page.locator('#filamentSummary').textContent(),/Estimated.*6 PLA spools/);
   const previousDownloads=downloads.length;
   await page.locator('#prepareExportModel').evaluate(button=>{
     button.click();
@@ -403,6 +418,7 @@ try {
     await page.selectOption('#model-format',format);
     const action=format==='3mf'?'#prepareExportModel':'#exportModel';
     assert.equal(await page.locator(action).textContent(),(format==='3mf'?'Prepare & download ':'Download ')+format.toUpperCase());
+    assert.equal(await page.locator('#modelFilaments').isVisible(),format==='3mf');
     if(format==='stl'){
       const completedDownloads=downloads.length;
       await page.evaluate(()=>{
@@ -447,6 +463,9 @@ try {
       const project=JSON.parse(await zip.file('Metadata/project_settings.config').async('string'));
       const palette=customColors.map(([, ,color])=>color.toUpperCase());
       assert.deepEqual(project.filament_colour,palette);
+      assert.equal(await page.locator('#filamentSummary').textContent(),'6 PLA spools');
+      assert.match(await page.locator('#filamentFootprint').textContent(),/mm.*prime tower/);
+      assert.deepEqual(await page.locator('#filamentList li').allTextContents(),customColors.map(([,name,color])=>name+' · '+color.toUpperCase()));
       assert.deepEqual(project.default_filament_colour,palette);
       assert.deepEqual(project.filament_type,palette.map(()=>'PLA'));
       assert.deepEqual(project.filament_settings_id,palette.map(()=>'Generic PLA'));

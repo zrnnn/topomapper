@@ -7,7 +7,7 @@
 
 Turn a place into a map you can make. Draw a frame around a mountain, city or coastline, then create layered artwork for paper, a laser or a pen plotter, or a relief model for a 3D printer. Topomapper runs in your browser. The default data sources work without an account.
 
-**[Open Topomapper](https://zrnnn.github.io/topomapper/)** · [Illustrated beginner’s guide](https://zrnnn.github.io/topomapper/guide/) · [What's new in 0.7.4](docs/release-notes.md) · [All releases](https://github.com/zrnnn/topomapper/releases)
+**[Open Topomapper](https://zrnnn.github.io/topomapper/)** · [Illustrated beginner’s guide](https://zrnnn.github.io/topomapper/guide/) · [What's new in 0.8.0](docs/release-notes.md) · [All releases](https://github.com/zrnnn/topomapper/releases)
 
 **Making your first map?** Try the Matterhorn example with terrain relief, or frame a few streets in your own neighborhood. The **User guide** button opens a separate tab so you can follow along while keeping your place in the editor. It includes a Bambu Studio walkthrough, a two-spool color example, paper and plotter instructions, and answers to common loading, export and printing questions.
 
@@ -18,6 +18,14 @@ Starting with **v0.7.2**, you can use Topomapper to make a gift, teach a class o
 These terms cover the use of Topomapper and its project-owned materials. Keep the applicable map and landmark credits when sharing your work. Earlier releases through v0.7.1 retain their MIT permissions. [Read the full license](LICENSE)
 
 Every download contains a nonprinting Topomapper origin notice in its file metadata, header or comments. It contains no user identifier. The artwork, model surfaces and print colors carry no visible mark. Editing or converting a file can remove the notice.
+
+### Printing across several plates or sheets
+
+In **Area → Shape and size**, select **Assemble multiple plates or sheets**. Set the number of columns and rows (up to 4 each) and the usable side of your plate or paper after margins. The finished width and height refer to the assembled map. The panel shows each piece’s dimensions. For a square map, four 200 mm plates across and four down make an 800 × 800 mm print. Use a 250 mm usable side for 1,000 × 1,000 mm.
+
+Both previews show the entire project with subtle seam guides. Each export format downloads as a ZIP with a placement plan and numbered files. Place R1-C1 at the upper left and print every piece at 100%. For multicolor printing, extract the ZIP, open one 3MF at a time in your slicer and check printer, brim and prime tower clearance. Each piece uses the same filament slots. Terrain, shorelines and colored inlays share their heights across seams. SVG and DXF preserve editable geometry, and PNG keeps physical print density per sheet.
+
+Detail follows the finished size. Tiny isolated roofs are filtered or combined with nearby footprints where there is room. At default widths, streets and rivers narrower than 0.1 mm are omitted from 3D. Surviving lines use a printable width. These nozzle limits apply to the model. The 2D drawing keeps its own stroke settings. Large projects can take longer and local source coverage can still limit detail.
 
 ## 1. Choose your area
 
@@ -37,13 +45,13 @@ The loading dialog builds an animated little world while Topomapper gathers elev
 
 ![Layer selection for a 3D map, showing the terrain, water, roads and building switches](docs/images/layers.webp)
 
-For a mountain relief, start with terrain alone. For a city, enable buildings and the street classes you want. Automatic loading looks for landmark meshes by OSM link and geographic location, alongside original OpenStreetMap buildings. It can fill the remaining coverage with mapped vector footprints or simplified building groups. At the finished print size, individual roofs that meet the 0.4 mm width and selected minimum area keep their outlines. Closely spaced smaller roofs can share a printable block or join an adjacent ordinary roof where mapped streets, water and other buildings leave room. Thin courtyard walls are thickened inward and small light wells can close. If a folded outline has no room for a 0.2 mm line, the model tries a solid block along its mapped facade. Model details reports any outlines that have no clear space. Changing the print width recalculates these groups. Model details reports how many footprints were grouped, joined or too small to place. Complex maps share a geometry budget based on footprint vertices. Coverage and measured heights vary by location.
+For a mountain relief, start with terrain alone. For a city, enable buildings and the street classes you want. Automatic loading looks for landmark meshes by OSM link and geographic location, alongside original OpenStreetMap buildings. For 3D city coverage it can also read Overture building tiles at the detail level needed for the finished print. An interrupted building tile pass can resume on the same Overture release. If the archive is unavailable, the loader checks other vector map sources. At the finished print size, individual roofs that meet the 0.4 mm width and selected minimum area keep their outlines. Closely spaced smaller roofs can share a printable block or join an adjacent ordinary roof where mapped streets, water and other buildings leave room. Thin courtyard walls are thickened inward and small light wells can close. If a folded outline has no room for a 0.2 mm line, the model tries a solid block along its mapped facade. Changing the print width recalculates the groups. **Model details** reports how many footprints were grouped, joined or had too little clear space. Complex maps share a geometry budget based on footprint vertices. Coverage and measured heights vary by location.
 
 ## 4. Refine the preview
 
 ### 2D maps
 
-Start with **Alpine Atlas** for a general map, **Shaded Landscape** for a poster, or **Laser Linework** for outlines. **Urban Figureground**, **Midnight Blueprint** and **Contour Study** offer other starting points. Adjust line widths in millimetres, colors, contour density and layer order. Use the preview zoom and drag to inspect a shoreline or street junction.
+Start with **Alpine Atlas** for a general map, **Shaded Landscape** for a poster, or **Laser Linework** for outlines. **Urban Figureground**, **Midnight Blueprint** and **Contour Study** offer other starting points. Adjust line widths in millimetres, colors, contour density and layer order. Use the preview zoom and drag to inspect a shoreline or street junction. The 2D drawing keeps fine footprints for the laser and plotter. Repeated road or river segments of the same style share one stroke, including segments received in reverse order.
 
 ![Sydney Harbour in the 2D preview, showing the shoreline, roads, parks and map presets](docs/images/sydney-map.webp)
 
@@ -57,11 +65,11 @@ Set the finished print width, up to a **300 × 300 mm** footprint. **100% terrai
 
 ![Close-up of the Berlin city model with colored buildings, streets, parks and water in the 3D preview](docs/images/berlin-buildings.webp)
 
-Rivers follow the terrain. Each lake or reservoir stays level at its mapped elevation or an estimate from its shoreline. Identified seas and oceans use mean sea level. In the 3D preview and export, a narrow strip of terrain blends toward level water to reduce steps where elevation samples cross the shoreline. Colored features extend up to 1 mm into the ground. Measured building heights take priority. Where heights are missing, each footprint gets a repeatable estimate based on its size, building use and nearby mapped roofs. Under **Layer adjustments → Buildings**, set **Estimated height variation** to 0% for uniform estimates or 100% for estimates from 50–150% of the typical real-world height. At the finished print scale, ordinary buildings rise at least 0.5 mm above local ground. Low roofs follow steep terrain where a level roof would disappear into a hillside. **Model details** shows what the model contains.
+Where a river channel can be traced, its water surface follows the terrain along the channel and stays level across the channel. Uncertain stretches retain the terrain profile. Each lake or reservoir stays level at its mapped elevation or an estimate from its shoreline. Identified seas and oceans use mean sea level. In the 3D preview and export, a narrow strip of terrain blends toward level water to reduce steps where elevation samples cross the shoreline. Colored features extend up to 1 mm into the ground. Measured building heights take priority. Where heights are missing, each footprint gets a repeatable estimate based on its size, building use and nearby mapped roofs. Under **Layer adjustments → Buildings**, set **Estimated height variation** to 0% for uniform estimates or 100% for estimates from 50–150% of the typical real-world height. At the finished print scale, ordinary buildings rise at least 0.5 mm above local ground. Low roofs follow steep terrain where a level roof would disappear into a hillside. **Model details** shows what the model contains.
 
 ## 5. Export
 
-Open **Export**, choose a format and use its download button. In 3D, **Prepare & download 3MF** can build and save the printable model in one action. You can download it again after preparation.
+Open **Export**, choose a format and use its download button. In 3D, **Prepare & download 3MF** can build and save the printable model in one action. Open the PLA spool summary to see the model footprint and the map parts that share each color. The spool count is an estimate until the printable model has been prepared. The 3MF opens centered on a reference plate with clearance around the model. Select your actual printer in the slicer, arrange the model and check that the plate also fits any prime tower.
 
 | File | Best for | What the file contains |
 | --- | --- | --- |
@@ -95,6 +103,8 @@ For a laser or plotter, assign operations to the imported drawing layers and che
 - **A landmark has an ordinary roof.** In 3D mode, enable **Buildings**. Topomapper checks OSM model links and two location-based catalogs. Available printable models keep their modeled roofs, arches, towers and courtyards. A whole-city print can be too small to show a particular landmark. Select a smaller area for more detail. Where no usable model exists, the map uses the building footprint and available height.
 - **Need a different data service.** Open **Area → Data provider options** to configure a supported provider or your own endpoint. A commercial or private provider may require its own key.
 
+In the 3D model, a road crossing water keeps its own material. Lakes cover mapped river centerlines inside their shorelines, and parks meet streets and buildings at their boundaries. Raising a layer changes its height while preserving its map footprint.
+
 ## Landmark models and credits
 
 The 3D preview and 3MF use the same landmark mesh. Model details show how many meshes made it into the print. Tall landmarks can be widened to the 0.4 mm minimum at city scale while keeping their scaled height. The map checks up to eight printable models per selection within its mesh and download budgets.
@@ -106,5 +116,11 @@ The location index covers 576 building models from **Codriver / 9570-6198 Québe
 ## Data and credits
 
 Your browser requests map and elevation data for the selected area, caches reusable geographic data locally and generates the download. Keep the applicable source credits with published maps. The app lists the providers used under **Data sources & credits**.
+
+Small 3D selections in Berlin and New York can use surveyed building heights when the source footprint matches unambiguously. In Berlin, simple rectangular footprints can also use the surveyed roof type. Dimensions for unmeasured roof details are estimated. [Berlin building heights](https://daten.berlin.de/datensaetze/gebaudehohen-umweltatlas-wfs-d918088d) · [NYC building footprints](https://data.cityofnewyork.us/d/5zhs-2jue)
+
+Small 3D selections in the European Netherlands can also use roof heights derived from 3DBAG. Topomapper matches each surveyed footprint to one building and subtracts the local ground elevation. If the service is busy or the match is ambiguous, the existing map height remains available. 3DBAG by the 3D geoinformation research group (TU Delft) and 3DGI is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [Source and credits](https://docs.3dbag.nl/en/copyright/)
+
+City building coverage also uses Overture Maps Foundation and its contributing sources. [Overture building credits](https://docs.overturemaps.org/attribution/#buildings)
 
 Map data and cartography come from [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), [OpenFreeMap](https://openfreemap.org/), [OpenMapTiles](https://openmaptiles.org/), [VersaTiles](https://versatiles.org/) and [OpenTopoMap](https://opentopomap.org/about). Elevation sources include [Mapzen terrain and its source credits](https://github.com/tilezen/joerd/blob/master/docs/attribution.md), [Mapterhorn](https://mapterhorn.com/attribution/) and [Open-Elevation](https://open-elevation.com/). Interface icons are from [Lucide](https://lucide.dev/).

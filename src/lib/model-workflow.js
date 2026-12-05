@@ -1,9 +1,13 @@
+import {tiled} from './print-layout.js';
 import {maxModelWidth} from './area-plan.js';
-import {defaultModel,modelColor,MODEL_PRESETS,MODEL_LAYERS,MODEL_SCALES,ULTRA_MESH_RESOLUTION} from './model-settings.js';
+import {defaultModel,modelColor,filamentSlots,MODEL_PRESETS,MODEL_LAYERS,MODEL_SCALES,ULTRA_MESH_RESOLUTION} from './model-settings.js';
 import {filterSelectedLayers,incompleteMapLayers} from './layer-selection.js';
 import {runWorker} from './worker-client.js';
 import {describeError} from './operation-status.js';
 import {displayMeshSource} from './mesh-transfer.js';
+
+// Unique within the page and its worker pool, including local-network previews.
+let nextPlateKey=0;
 
 export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},onZoom=()=>{}}) {
   const $=id=>document.getElementById(id);
@@ -60,9 +64,29 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
     'stl':'Choose STL for a single fused mesh. The file contains geometry only.',
     'obj':'Choose OBJ for a single fused mesh to open in a 3D editor.'
   };
+  let previewParts=null;
+  function showFilaments(){
+    const panel=$('modelFilaments');
+    panel.hidden=formatSelect.value!=='3mf';
+    if(panel.hidden)return;
+    const parts=model?.parts??(previewParts??layers.filter(k=>k==='terrain'||settings[k])).map(layer=>({
+      name:layer==='terrain'?(settings.terrain?'Terrain':'Base'):MODEL_LAYERS[layer].label,color:modelColor(settings,layer)}));
+    const slots=filamentSlots(parts);
+    $('filamentSummary').textContent=(model?'':'Estimated · ')+slots.size+' PLA spool'+(slots.size===1?'':'s');
+    const width=model?.width??settings.width;
+    const height=model?.height??(state.wMm>0?width*state.hMm/state.wMm:NaN);
+    $('filamentFootprint').textContent=(Number.isFinite(height)?'Model footprint '+width.toFixed(1)+' × '+height.toFixed(1)+' mm. ':'')+
+      (tiled(settings.layout)?`Each of the ${settings.layout.columns} × ${settings.layout.rows} pieces fits within ${settings.layout.bed} mm. `:'')+
+      (slots.size>1?'Leave room for the prime tower if your printer profile uses one. Check placement in your slicer.':'Check placement on your printer’s build plate.');
+    $('filamentList').replaceChildren(...Array.from(slots,([color,names])=>{
+      const li=document.createElement('li'),chip=document.createElement('i');
+      chip.style.backgroundColor=color;chip.setAttribute('aria-hidden','true');
+      li.append(chip,names.join(' + ')+' · '+color);return li;
+    }));
+  }
   function syncFormat(){
-    const format=formatSelect.value;
-    $('modelFormatHelp').textContent=formatHelp[format];
+    const format=formatSelect.value;showFilaments();
+    $('modelFormatHelp').textContent=formatHelp[format]+(tiled(settings.layout)?' Download the ZIP and open each numbered piece separately.':'');
     $('prepareExportModel').textContent='Prepare & download '+format.toUpperCase();
     $('exportModel').textContent='Download '+format.toUpperCase();
   }
@@ -79,6 +103,8 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
   function invalidate(keepQuickPreview=false){
     clearDownload();clearTimeout(previewTimer);revision++;
     job?.abort();job=null;model=null;
+    if(!keepQuickPreview)previewParts=null;
+    showFilaments();
     $('exportModel').disabled=true;
     if(keepQuickPreview){
       previewRevision=revision;
@@ -113,8 +139,8 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
       const {mesh,parts}=next;
       const display=await runWorker('model-display',displayMeshSource(mesh,parts),{signal:activeSignal});
       if(disposed||generation!==revision)return;
-      preview.set({display});
-    }else preview.set(next);
+      preview.set({display,width:next.width,height:next.height,layout:settings.layout});
+    }else preview.set({...next,layout:settings.layout});
     previewRevision=generation;
   }
   function open(deadline,operation){
@@ -125,7 +151,7 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
       if(!disposed && generation===revision)setState('warning','Printable model ready','The 3D view could not be drawn. Your printable file is ready in Export.');
     });
   }
-  async function build(quick=false,deadline=Date.now()+180000,display=true,{signal,onProgress}={}) {
+  async function build(quick=false,deadline=Date.now()+(tiled(settings.layout)?480000:180000),display=true,{signal,onProgress}={}) {
     invalidate();const generation=revision,controller=new AbortController();job=controller;
     const active=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
     let percent=2;
@@ -142,7 +168,7 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
       const {colors,preset,format,...geometrySettings}=settings;
       const cacheKey=JSON.stringify([geometryRevision,geometrySettings]);
       const cached=!quick&&prepared?.key===cacheKey;
-      let next;
+      let next,plateSource,plateKey;
       if(cached){
         next=prepared.model;
         if(next.parts.some(part=>part.color!==modelColor(settings,part.layer))){
@@ -156,9 +182,13 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
           renderBbox:state.renderBbox,mapSource:state.osmStatus.source,
           // Building groups need the mapped corridors even when their colored
           // layers are hidden. The model still emits only the selected layers.
-          osmData:filterSelectedLayers(state.osmData||{}, {loadLayers:settings.buildings?{buildings:true,labels:false}:{...settings,labels:false}})};
+          osmData:filterSelectedLayers(state.osmData||{}, {loadLayers:settings.buildings?{buildings:true,labels:false}:{...settings,rivers:settings.rivers||settings.water,labels:false}})};
+        if(!quick&&tiled(settings.layout)){
+          plateKey=++nextPlateKey;
+          plateSource={state:workerState,settings:{...settings},geometryRevision};
+        }
         next=await runWorker(quick?'model-preview':'model',
-          {state:workerState,settings,display,geometryRevision},{signal:active,timeoutMs:Math.max(1,deadline-Date.now()),
+          {state:workerState,settings,display,geometryRevision,plateKey},{signal:active,timeoutMs:Math.max(1,deadline-Date.now()),
             progress:p=>report(p.detail,p.percent,p.title,p.etaSeconds)});
       }
       active.throwIfAborted();
@@ -175,19 +205,20 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
       if(disposed||generation!==revision)return;
       if(!quick){
         model=next;
-        if(!cached)prepared={key:cacheKey,model:next,files:new Map(),fileBytes:0};
+        if(!cached)prepared={key:cacheKey,model:next,plateKey,plateSource,files:new Map(),fileBytes:0};
         else if(next!==prepared.model){
           const files=new Map(prepared.files),fileBytes=prepared.fileBytes-(files.get('3mf')?.blob.size??0);
           files.delete('3mf');
-          prepared={key:cacheKey,model:next,files,fileBytes};
+          prepared={...prepared,model:next,files,fileBytes};
         }
       }
+      previewParts=layers.filter(k=>k==='terrain'||next.counts[k]>0);showFilaments();
       const missing=layers.slice(1).filter(key=>settings[key]&&!incomplete.includes(key)&&!next.counts[key]);
       const omitted=next.buildingStats?.omitted||0;
       const repaired=next.footprintIssues?.repaired||0;
       const skipped=next.footprintIssues?.skipped||0;
       const geometryNotice=skipped?`${skipped.toLocaleString()} invalid building footprint${skipped===1?' was':'s were'} skipped. The remaining model can be downloaded.`:'';
-      const streetsNotice=next.narrowRoads?`${next.narrowRoads.toLocaleString()} local street segments omitted below 0.4 mm.`:'';
+      const streetsNotice=next.narrowRoads?`${next.narrowRoads.toLocaleString()} street or river segments below print scale omitted.`:'';
       const notices=[displayNotice,
         incomplete.length?'Partial map coverage. The model includes the available geometry.':'',
         missing.length?'No printable features for: '+missing.join(', '):'',
@@ -231,11 +262,20 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
   async function downloadModel(format){
     if(!model)return;
     const current=prepared;
-    await runExportFlow(format.toUpperCase(),async (onSave,exportSignal)=>{
+    await runExportFlow(format.toUpperCase(),async (onSave,exportSignal,progress)=>{
       const {mesh,parts,credits,landmarkCount}=current.model;
       const payload=format==='3mf'?{parts,credits}:{mesh,credits,landmarkCount};
       const hit=current.files.get(format);
-      const file=hit??await runWorker('model-export',{model:payload,format},{signal:exportSignal});
+      const layout=tiled(settings.layout)?settings.layout:null;
+      const geometry=layout?{parts:parts.map(({layer,color})=>({layer,color})),credits,landmarkCount}:payload;
+      const request={model:{...geometry,width:current.model.width,height:current.model.height},format,layout,plateKey:current.plateKey};
+      const options={signal:exportSignal,timeoutMs:layout?480000:120000,progress:update=>{if(layout&&update.detail)progress(update);}};
+      let file=hit??await runWorker('model-export',request,options);
+      // An idle worker may have released its solids. Rebuild only from the
+      // exact source snapshot for this model, without requesting map data.
+      if(file.needsPlateGeometry){
+        file=await runWorker('model-export',{...request,source:current.plateSource},options);
+      }
       if(current.model!==model)throw new DOMException('Cancelled','AbortError');
       if(!hit&&file.blob?.size){
         const limit=32*1024*1024;
@@ -252,7 +292,7 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
       downloadLink.download=file.name;
       downloadLink.textContent='Download '+format.toUpperCase()+' again';
       downloadLink.hidden=false;
-      if(format==='3mf'){
+      if(format==='3mf' && !layout){
         $('bambuFileName').textContent=file.name;
         $('bambuOpenHelp').hidden=false;
       }
@@ -272,14 +312,15 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
       settings.resolution=samples>=240?160:100;
     }
     settings.minBuildingArea=minArea;
+    settings.layout=state.layout;
     settings.width=state.wMm;
-    $('model-width').max=maxModelWidth(state.wMm,state.hMm);
+    $('model-width').max=maxModelWidth(state.wMm,state.hMm,state.layout);
     if(loadLayers){
       for(const key of layers)settings[key]=loadLayers[key]!==false;
       if(settings.terrain && !layers.slice(1).some(key=>settings[key]))settings.resolution=ULTRA_MESH_RESOLUTION;
       settings.preset='custom';
     }
-    invalidate();sync();
+    invalidate();sync();syncFormat();
   }
   return {incompleteLayers:()=>incompleteMapLayers(state.osmStatus,settings),configureArea,open,invalidate,zoom:direction=>preview?.zoom(direction),resetView:()=>preview?.reset(),dispose(){clearDownload();clearTimeout(previewTimer);disposed=true;job?.abort();preview?.dispose();}};
 }

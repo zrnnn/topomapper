@@ -96,6 +96,18 @@ export function hasRoofCore(polygon,width){
   const {minX,maxX,minY,maxY}=ringBounds(outer);
   const mid=[(minX+maxX)/2,(minY+maxY)/2];
   if(onMappedFootprint([polygon],...mid)&&polygon.every(r=>!boundariesNear([mid],r,width/2)))return true;
+  // The box centre often falls in a courtyard or outside an L-shaped roof.
+  // A disk clear of every edge proves that a patch survives the inset. The
+  // extra micron leaves more than the minimum 1e-6 mm² of printable core.
+  const clearance=width/2+.001, side=Math.sign(area(outer));
+  const stride=Math.max(1,Math.ceil((outer.length-1)/16));
+  for(let i=1;i<outer.length;i+=stride){
+    const [x,y]=outer[i-1],[u,v]=outer[i],dx=u-x,dy=v-y,length=Math.hypot(dx,dy);
+    if(length<width)continue;
+    const inset=side*(clearance+.001)/length;
+    const point=[(x+u)/2-dy*inset,(y+v)/2+dx*inset];
+    if(onMappedFootprint([polygon],...point)&&polygon.every(r=>!boundariesNear([point],r,clearance)))return true;
+  }
   try{
     const margins=lineRings(polygon.map(points=>({points,widthMm:width})));
     const core=polygonClipping.difference(polygon,...margins.map(r=>[r]));
@@ -245,13 +257,48 @@ export function limitCityFootprints(records,maxPoints,maxCount=2500,spread){
 // overlap against the tile footprint, including holes, before keeping it.
 export function mergeBuildingFootprints(osm,tiles,width,height){
   if(!osm.length)return tiles;
-  const parents=osm.filter(record=>!record.part||record.outline);
-  const exactIDs=new Set(parents.map(record=>record.id));
+  // A typed OSM reference links the same roof across catalogs. Keep the
+  // original outline and measured tags, and recover missing roof attributes.
+  const donors=new Map();
+  for(const tile of tiles)if(tile.overtureId&&tile.osmRef&&!tile.part){
+    const previous=donors.get(tile.osmRef);
+    if(!donors.has(tile.osmRef)||previous?.overtureId===tile.overtureId)donors.set(tile.osmRef,tile);
+    else donors.set(tile.osmRef,null);
+  }
+  const originals=donors.size?osm.map(raw=>{
+    const donor=donors.get(raw.osmRef??raw.id);
+    if(!donor||raw.landmarkModel||raw.part)return raw;
+    const measured=donor.height?.source==='height'&&(!raw.height||raw.height.estimated);
+    return {...raw,overtureId:donor.overtureId,...(measured?{height:donor.height}:{}),
+      ...(!raw.roofShape&&donor.roofShape?{roofShape:donor.roofShape,roofHeightM:donor.roofHeightM}:{} )};
+  }):osm;
+  const parents=originals.filter(record=>!record.part||record.outline);
+  const exactIDs=new Set(originals.flatMap(record=>[record.id,record.osmRef]).filter(Boolean));
+  const existingParts=originals.filter(record=>record.part);
+  const partsNearby=existingParts.length?footprintIndex(existingParts,width,height):null;
+  const linkedParents=new Set(parents.map(b=>b.overtureId).filter(Boolean));
   const lookup=footprintIndex(parents,width,height);
   const unmatched=tiles.filter(tile=>{
     if(tile.osmRef&&exactIDs.has(tile.osmRef))return false;
     const area=tile.footprint??tile.polygons.reduce((sum,p)=>sum+footprintArea(p),0);
     const tileBox=footprintBounds(tile);
+    if(tile.part&&tile.overtureParent&&linkedParents.has(tile.overtureParent)){
+      // Existing OSM parts win even when the surveys disagree slightly.
+      if(partsNearby)for(const part of partsNearby(tileBox)){
+        try{
+          const shared=polygonClipping.intersection(part.polygons,tile.polygons);
+          if(shared.some(poly=>footprintArea(poly)>1e-5))return false;
+        }catch{return false;}
+      }
+      // Only a part still inside the live parent can carve its own roof.
+      for(const parent of lookup(tileBox))if(parent.overtureId===tile.overtureParent){
+        try{
+          const shared=polygonClipping.intersection(parent.polygons,tile.polygons);
+          if(shared.reduce((sum,p)=>sum+footprintArea(p),0)>=.98*area)return true;
+        }catch{return false;}
+      }
+      return false;
+    }
     for(const raw of lookup(tileBox)){
       try{
         const overlap=polygonClipping.intersection(raw.polygons,tile.polygons);
@@ -273,7 +320,7 @@ export function mergeBuildingFootprints(osm,tiles,width,height){
     }
     return true;
   });
-  return osm.concat(unmatched);
+  return originals.concat(unmatched);
 }
 
 // Finer vector tiles sometimes split a coarse block into many buildings.
@@ -307,6 +354,7 @@ export function separateBuildingParts(buildings,width,height) {
     if(building.part)return [building];
     const cuts=[];
     for(const part of nearby(footprintBounds(building))){
+      if(part.overtureParent && building.overtureId && part.overtureParent!==building.overtureId)continue;
       const shared=polygonClipping.intersection(building.polygons,part.polygons);
       if(shared.reduce((sum,p)=>sum+footprintArea(p),0)>=part.footprint*.98)cuts.push(part.polygons);
     }
@@ -413,7 +461,13 @@ export function parseBuildings(elements, project, attributes) {
       const roof=buildingHeight({height:tags['roof:height']});
       pyramid={base:polygons[0][0].slice(0,-1),fraction:roof.source==='height'?Math.min(1,roof.metres/height.metres):1};
     }
-    result.push({id,polygons,height,...(pyramid?{pyramid}:{}),...buildingUse(element.tags),landmark:isLandmark(element.tags),name:String(element.tags?.name || 'Building'),...attributes?.(element.tags)});
+    const shape=tags?.['roof:shape'],mappedRoof={};
+    if(['gabled','hipped','pyramidal'].includes(shape)){
+      mappedRoof.roofShape=shape;
+      const roof=buildingHeight({height:tags['roof:height']});
+      if(roof.source==='height')mappedRoof.roofHeightM=roof.metres;
+    }
+    result.push({id,polygons,height,...mappedRoof,...(pyramid?{pyramid}:{}),...buildingUse(element.tags),landmark:isLandmark(element.tags),name:String(element.tags?.name || 'Building'),...attributes?.(element.tags)});
   };
   // Relations first: suppress duplicate outer ways only when a valid relation is retained.
   for(const element of elements) {

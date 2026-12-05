@@ -1,4 +1,4 @@
-import {PRINT_DETAIL_MM} from './area-plan.js';
+import {PRINT_DETAIL_MM,printCapacity} from './area-plan.js';
 import { createGeometry } from './geometry.js';
 import {ULTRA_MESH_RESOLUTION} from './model-settings.js';
 export {ULTRA_MESH_RESOLUTION} from './model-settings.js';
@@ -7,10 +7,11 @@ const rectangular=shape=>['rect','sq','din_l','din_p'].includes(shape);
 export function meshResolution(state,setting,{layered=false,layerPoints=0}={}){
   // Cutting several shaped layers against a dense terrain grid multiplies
   // the work and creates tiny seams where source edges cross the grid.
-  const layerLimit=layerPoints>35000?100:layerPoints>20000?160:STANDARD_MESH_LIMIT;
+  const capacity=printCapacity(state);
+  const layerLimit=Math.round((layerPoints>35000?100:layerPoints>20000?160:STANDARD_MESH_LIMIT)*capacity);
   if(setting!==ULTRA_MESH_RESOLUTION){
     const limit=layered?layerLimit:400;
-    return Math.max(40,Math.min(limit,Math.round(setting)||160));
+    return Math.max(40,Math.min(limit,Math.round((setting||160)*capacity)));
   }
   if(layered)return layerLimit;
   if(!rectangular(state.shape))return STANDARD_MESH_LIMIT;

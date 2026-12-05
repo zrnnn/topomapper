@@ -152,10 +152,21 @@
                 {/each}
               </div>
             </fieldset>
-            <div class="input-grid">
-              <div><label class="ui-label" for="dimW">Width (mm)</label><input type="number" id="dimW" min="50" max="300" value="200" data-tooltip="Sets the physical width of the exported map."></div>
-              <div><label class="ui-label" for="dimH">Height (mm)</label><input type="number" id="dimH" min="50" max="300" value="140" data-tooltip="Sets the physical height of the exported map."></div>
+            <label class="layout-toggle"><input id="tileEnable" type="checkbox" /> Assemble multiple plates or sheets</label>
+            <div id="tileOptions" hidden>
+              <div class="input-grid">
+                {#each [['tileCols','Columns'],['tileRows','Rows']] as [id,label]}
+                  <div><label class="ui-label" for={id}>{label}</label><select {id}>{#each [1,2,3,4] as n}<option value={n} selected={n===2}>{n}</option>{/each}</select></div>
+                {/each}
+              </div>
+              <label class="ui-label" for="tileBed">Usable plate or sheet side (mm)</label><input id="tileBed" type="number" min="50" max="300" value="200" />
+              <p class="status-text">Set the usable space after printer or page margins. Larger maps can take longer. Downloads contain numbered pieces in a ZIP.</p>
             </div>
+            <div class="input-grid">
+              <div><label class="ui-label" for="dimW">Map width (mm)</label><input type="number" id="dimW" min="50" max="300" value="200" data-tooltip="Sets the physical width of the exported map."></div>
+              <div><label class="ui-label" for="dimH">Map height (mm)</label><input type="number" id="dimH" min="50" max="300" value="140" data-tooltip="Sets the physical height of the exported map."></div>
+            </div>
+            <p id="tileSummary" class="status-text" aria-live="polite" hidden></p>
           </div>
         </div>
       </details>
@@ -176,7 +187,7 @@
         <div class="group">
           <label class="ui-label" for="mapDetailSource">Map detail source</label>
           <select id="mapDetailSource"><option value="auto">Automatic · OpenStreetMap and tiles</option><option value="raw">Detailed OpenStreetMap · Overpass</option></select>
-          <p class="control-help">Automatic combines direct OpenStreetMap buildings with vector tiles. City details may take longer. Public providers are available without an account or API key.</p>
+          <p class="control-help">Automatic combines OpenStreetMap landmarks and footprints with city-scale Overture buildings and vector tiles. City details may take longer. Public providers are available without an account or API key.</p>
           <label class="ui-label" for="overpassProvider">Optional Overpass provider</label>
           <select id="overpassProvider" bind:value={overpassProvider}>
             <option value="">Public services or custom URL</option>
@@ -245,6 +256,8 @@
     <svg id="vfSvg" width="100%" height="100%">
       <defs><mask id="vfMask"><rect width="100%" height="100%" fill="white"/><path id="vfHole" fill="black"/></mask></defs>
       <rect width="100%" height="100%" class="vf-mask" mask="url(#vfMask)"/>
+      <defs><clipPath id="frameGridClip"><use href="#vfHole"/></clipPath></defs>
+      <g clip-path="url(#frameGridClip)"><path id="vfGrid" fill="none" stroke="#584f42" stroke-opacity=".55" stroke-dasharray="4 4" /></g>
       <path id="vfOutline" class="vf-stroke" />
     </svg>
     <div id="vfBadge" class="vf-badge">200 x 140 mm</div>
@@ -291,6 +304,7 @@
           <label class="ui-label" for="model-format">File format</label>
           <select id="model-format" aria-describedby="modelFormatHelp"><option value="3mf">3MF · multicolor print</option><option value="stl">STL · single mesh</option><option value="obj">OBJ · 3D editing</option></select>
           <p class="control-help" id="modelFormatHelp"></p>
+          <details id="modelFilaments" class="source-details" hidden><summary id="filamentSummary">PLA spools</summary><p id="filamentFootprint" class="control-help"></p><ul id="filamentList"></ul><p class="control-help">To share one spool, give the parts the same color under Preview → Layer adjustments.</p></details>
           <button id="prepareExportModel" class="btn-main">Prepare &amp; download 3MF</button>
           <button id="exportModel" class="btn-main" hidden disabled>Download 3MF</button>
           <a id="modelFileLink" hidden download>Download again</a>
@@ -705,8 +719,8 @@
       </div>
 
 
-      <details class="source-details"><summary>Loading details</summary><p id="loadMetrics" class="status-text">Waiting for area data.</p><span class="status-text">Vector tile sources include OpenFreeMap / OpenMapTiles and VersaTiles / Shortbread. Map data © OpenStreetMap contributors.</span></details>
-      <details class="source-details"><summary>Data sources & credits</summary><div class="status-text">Data: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener noreferrer">Mapzen terrain source credits</a> · <a href="https://mapterhorn.com/attribution/" target="_blank" rel="noopener noreferrer">Mapterhorn terrain credits</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>. <a href={base + '/landmark-credits.txt'} target="_blank" rel="noopener noreferrer">Giza scan authors and licenses</a>. Keep source credits with published exports.</div></details>
+      <details class="source-details"><summary>Loading details</summary><p id="loadMetrics" class="status-text">Waiting for area data.</p><span class="status-text">Building and tile sources include Overture Maps Foundation, OpenFreeMap / OpenMapTiles and VersaTiles / Shortbread. Map data © OpenStreetMap contributors.</span></details>
+      <details class="source-details"><summary>Data sources & credits</summary><div class="status-text">Data: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener noreferrer">Mapzen terrain source credits</a> · <a href="https://mapterhorn.com/attribution/" target="_blank" rel="noopener noreferrer">Mapterhorn terrain credits</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>. <a href={base + '/landmark-credits.txt'} target="_blank" rel="noopener noreferrer">Giza scan authors and licenses</a>. <a href="https://docs.overturemaps.org/attribution/" target="_blank" rel="noopener noreferrer">Overture Maps credits</a>. Keep source credits with published exports.</div></details>
 
 
       </div>

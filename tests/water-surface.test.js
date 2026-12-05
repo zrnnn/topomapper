@@ -10,7 +10,9 @@ import {boxRing} from '../src/lib/building-shapes.js';
 import {parseMapStage} from '../src/lib/map-parser.js';
 import {stitchTileWater} from '../src/lib/city-tiles.js';
 import {waterElevation} from '../src/lib/water-elevation.js';
-import {readPartMeshes,readParts} from './read-3mf-parts.js';
+import {read3mfMeshes,readPartMeshes,readParts} from './read-3mf-parts.js';
+import {exportTiledModel} from '../src/lib/tiled-model.js';
+import JSZip from 'jszip';
 import {waterDrawingOutlines} from '../src/lib/water-outlines.js';
 
 const engine=await init();engine.setup();
@@ -67,6 +69,33 @@ test('A park along an angled shoreline meets the terrain socket without overlapp
     near(park[1]-park[0],1.36);
     assert.deepEqual(columnHeights(parts.get('Water'),x,y),[]);
   }
+});
+
+test('A numbered plate keeps the original sloping shore, including after the solid cache expires',async()=>{
+  const area=JSON.parse(readFileSync(new URL('./fixtures/shoreline-inlay.json',import.meta.url),'utf8'));
+  area.terrainData.h=area.terrainData.h.flat();
+  const layout={columns:2,rows:2,bed:160};
+  const config={...settings,base:2,width:240,green:true,layout};
+  const model=await buildModel(engine,area,config,undefined,{colorMesh:false,plateGeometry:true});
+  const reference=await readPartMeshes(model);
+  const x=12.775133,y=135.368133;
+  async function check(geometry){
+    try{
+      const archive=await exportTiledModel(engine,model,'3mf',layout,geometry);
+      const zip=await JSZip.loadAsync(await archive.blob.arrayBuffer());
+      const assembly=JSON.parse(await zip.file('assembly.json').async('string'));
+      const tile=assembly.tiles.find(t=>t.x<x&&x<t.right&&t.y<model.height-y&&model.height-y<t.bottom);
+      const parts=await read3mfMeshes(await zip.file(tile.file).async('uint8array'));
+      for(const name of ['Terrain','Green areas','Water']){
+        const expected=columnHeights(reference.get(name),x,y);
+        const actual=parts.has(name)?columnHeights(parts.get(name),x-tile.x,y-model.height+tile.bottom):[];
+        assert.equal(actual.length,expected.length,name);
+        for(let i=0;i<actual.length;i++)near(actual[i],expected[i],.001);
+      }
+    }finally{geometry.dispose();}
+  }
+  await check(model.plateGeometry);
+  await check(await buildModel(engine,area,config,undefined,{colorMesh:false,platesOnly:true}));
 });
 
 test('Steep shorelines blend to the lake datum in the preview and in the printable terrain',async()=>{
@@ -206,7 +235,7 @@ test('An entering river meets the colored lake across the shoreline in preview a
     assert.equal(hits(parts.get('Water'),40.01,50.02).length,2);
     assert.equal(visibleFace(preview,39.99,50.02)?.color,'#6A9EA9');
     assert.equal(visibleFace(preview,40.01,50.02)?.color,'#6A9EA9');
-    assert.equal(hits(parts.get('Water'),40.01,60).length,0,'The shoreline clearance stays elsewhere');
+    assert.equal(hits(parts.get('Water'),40.01,60).length,2,'Water reaches its mapped shoreline away from the river mouth too');
   }finally{for(const solid of parts.values())solid.delete();}
 });
 
@@ -340,4 +369,84 @@ test('Depth outside a circular print does not lift the printed plateau',async()=
     near(result.volume,Math.PI*50**2*2,30);
     near(result.reliefHeight,0);
   }finally{for(const solid of parts.values())solid.delete();}
+});
+
+test('Both banks of a mapped river share a height while its bed descends in the preview and reopened 3MF',async()=>{
+  const reach={...rect(10,32,90,68),waterProfile:'flowing'};
+  reach.polygons[0].push(boxRing(36,43,42,49).reverse());
+  const area={...frame,terrainData:{...dem,min:0,delta:100,h:[75,0,100,25]},
+    osmData:{waterAreas:[reach],waterLines:[{points:[[10,51],[90,51]]}]}};
+  const config={...settings,rivers:false,resolution:80};
+  const quick=buildQuickModel(engine,area,config).mesh;
+  const parts=await readParts(engine,await buildModel(engine,area,config));
+  try{
+    assert.equal(parts.has('Rivers'),false);
+    const water=parts.get('Water'),terrain=parts.get('Terrain');
+    let previous=Infinity;
+    for(const x of [22.47,50.47,74.47]){
+      const banks=[36.35,51.25,63.15].map(y=>{
+        const column=hits(water,x,y);
+        assert.equal(column.length,2);
+        near(column[1]-column[0],1);
+        near(hits(terrain,x,y).at(-1),column[0]);
+        const face=visibleFace(quick,x,y);
+        assert.equal(face.color,'#6A9EA9');near(face.height,column[1],.005);
+        return column[1];
+      });
+      near(banks[0],banks[1]);near(banks[0],banks[2]);
+      assert.ok(banks[1]<previous-.5);previous=banks[1];
+    }
+    assert.equal(hits(water,38.17,46.19).length,0);
+    assert.ok(hits(terrain,38.17,46.19).length);
+  }finally{for(const solid of parts.values())solid.delete();}
+});
+
+test('Material ownership survives relief sliders, missing layers and the 3MF round trip',async()=>{
+  // The park covers the whole village. The road crosses the river on dry
+  // land before both enter the lake. A building overlaps all four at the far bank.
+  const scene={...frame,terrainData:dem,osmData:{
+    greenAreas:[rect(5,5,96,96)],waterAreas:[rect(45,18,85,80,150)],
+    buildings:[{...rect(69,44,74,60),id:'boathouse',height:{metres:12,estimated:false}}],
+    roadLines:[{points:[[10,50],[92,50]],widthMetres:30}],
+    waterLines:[{points:[[20,30],[40,50],[82,50]],widthMetres:30}]}};
+  const probes=[
+    [10.33,10.22,['green']], [26.31,36.29,['rivers','green']], [40.31,50.09,['roads','rivers','green']],
+    [55.13,49.97,['roads','water','rivers','green']], [71.13,50.17,['buildings','roads','water','rivers','green']],
+    [44.99,60.23,['green']], [45.01,60.23,['water','green']], [69.01,57.23,['buildings','water','green']],
+    [68.99,57.23,['water','green']], [12.13,50.01,['roads','green']]];
+  const keys=['water','green','roads','rivers','buildings'];
+  const names={water:'Water',green:'Green areas',roads:'Roads',rivers:'Rivers',buildings:'Buildings'};
+  const colors={water:'#4499FF',green:'#56A353',roads:'#443333',rivers:'#1188BB',buildings:'#D48640',terrain:'#AB9988'};
+  for(let mask=0;mask<64;mask++){
+    const enabled=Object.fromEntries(keys.map((key,i)=>[key,Boolean(mask&(1<<i))]));
+    const config={...settings,...enabled,terrain:Boolean(mask&32),greenHeight:300,riverHeight:200,roadHeight:10,colors};
+    const quick=buildQuickModel(engine,scene,config).mesh;
+    const model=await buildModel(engine,scene,config);
+    const parts=await readParts(engine,model);
+    try{
+      const solids=[...parts];
+      for(const [i,[name,solid]] of solids.entries()){
+        assert.equal(solid.status(),'NoError',name);
+        for(const [otherName,other] of solids.slice(0,i)){
+          const overlap=solid.intersect(other);
+          try{assert.ok(Math.abs(overlap.volume())<.001,`${mask}: ${name} overlaps ${otherName} by ${overlap.volume()} mm³`);}
+          finally{overlap.delete();}
+        }
+      }
+      for(const [x,y,order] of probes){
+        const owner=order.find(k=>enabled[k])??'terrain',message=`${mask} at ${x},${y} should show ${owner}`;
+        assert.equal(visibleFace(quick,x,y)?.color,colors[owner],message+' in quick preview');
+        assert.equal(visibleFace(model.mesh,x,y)?.color.toUpperCase(),colors[owner],message+' in prepared preview');
+        const ground=parts.get(config.terrain?'Terrain':'Base'),base=hits(ground,x,y);
+        assert.equal(base.length,2,message);
+        for(const key of keys.filter(k=>parts.has(names[k]))){
+          const z=hits(parts.get(names[key]),x,y);
+          if(key===owner){
+            assert.equal(z.length,2,message+' in file');
+            near(z[0],base[1],.001);
+          }else assert.equal(z.length,0,message+' must clear '+key);
+        }
+      }
+    }finally{for(const solid of parts.values())solid.delete();}
+  }
 });

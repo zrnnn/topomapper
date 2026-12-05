@@ -599,3 +599,65 @@ test('A district can borrow unused time when a mirror cooldown exceeds its first
   assert.equal(result.status.retryBuildingDetails,false);
   assert.ok(result.data.buildings.some(b=>b.id==='way/9042'));
 });
+
+test('Berlin survey matches metres and roof type once and never requests data outside its local coverage',async()=>{
+  const {addRegionalHeights}=await import('../src/lib/nyc-buildings.js');
+  const local={...state,renderBbox:{sw:{lng:13.408,lat:52.52},ne:{lng:13.411,lat:52.522}}};
+  const ring=rect(13.409,52.521,.0002,.0003),project=mapProjection(local);
+  const building={polygons:[[ring.map(([lon,lat])=>project(lat,lon))]],height:{estimated:true}};
+  let calls=0;
+  const options={fetchImpl:async url=>{
+    calls++;
+    assert.equal(url.host,'gdi.berlin.de');assert.equal(url.searchParams.get('srsName'),'CRS:84');
+    return Response.json({type:'FeatureCollection',features:[{type:'Feature',geometry:{type:'Polygon',coordinates:[ring]},
+      properties:{hoehe:22.4,edachart_txt:'Hip roof'}}]});
+  }};
+  const result=await addRegionalHeights(local,[building],options);
+  assert.deepEqual(result.buildings[0].height,{metres:22.4,estimated:false,source:'berlin-roof'});
+  assert.equal(result.buildings[0].roofShape,'hipped');
+  for(const other of [{...local,outputMode:'2d'},{...local,renderBbox:{sw:{lng:113.09,lat:22},ne:{lng:113.092,lat:22.001}}}]){
+    assert.equal((await addRegionalHeights(other,[building],options)).count,0);
+  }
+  assert.equal(calls,1);
+});
+
+test('An exact Overture reference adds measured detail without replacing the OSM outline or duplicating its wings',async()=>{
+  const {mergeBuildingFootprints}=await import('../src/lib/buildings.js');
+  const outline=b('way/12',10,{height:{estimated:true,metres:9,source:'fallback'}});
+  const roof=b('overture/full',10,{osmRef:'way/12',overtureId:'parent',height:{metres:25,estimated:false,source:'height'},roofShape:'hipped'});
+  const wing=b('overture/part',3,{part:true,overtureParent:'parent',footprint:6,height:{metres:8,estimated:false}});
+  const parts=mergeBuildingFootprints([outline],[roof,wing],100,100);
+  assert.deepEqual(parts.map(r=>r.id),['way/12','overture/part']);
+  assert.equal(parts[0].polygons,outline.polygons);assert.equal(parts[0].height.metres,25);
+  assert.equal(parts[0].roofShape,'hipped');
+  assert.equal(footprintArea(separateBuildingParts(parts,100,100)[0].polygons[0]),14);
+  const known={...outline,height:{metres:31,estimated:false,source:'height'}};
+  const existing={...wing,id:'way/13',overtureParent:undefined};
+  const repeated=mergeBuildingFootprints([known,existing],[roof,wing],100,100);
+  assert.deepEqual(repeated.map(r=>r.id),['way/12','way/13']);
+  assert.equal(repeated[0].height.metres,31);
+});
+
+test('3DBAG uses roof height above local ground and retains existing footprints on missing survey evidence',async()=>{
+  const {addRegionalHeights}=await import('../src/lib/nyc-buildings.js');
+  const local={...state,renderBbox:{sw:{lng:4.366,lat:52.011},ne:{lng:4.37,lat:52.014}}};
+  const project=mapProjection(local);
+  const props={b3_h_70p:12.5,b3_h_maaiveld:-2.5,b3_extrusie:'standard',b3_pw_onvoldoende:false};
+  const features=[props,{...props,b3_h_maaiveld:null},{...props,b3_pw_onvoldoende:true},props].map((properties,i)=>({
+    type:'Feature',properties,geometry:{type:'Polygon',coordinates:[rect(4.3663+i*.00065,52.012,.0003,.0002)]}}));
+  const buildings=features.map(({geometry},i)=>({id:String(i),polygons:[geometry.coordinates.map(r=>r.map(([x,y])=>project(y,x)))],
+    height:i===3?{metres:23,estimated:false,source:'height'}:{metres:9,estimated:true,source:'fallback'}}));
+  let calls=0;
+  const options={fetchImpl:async url=>{
+    calls++;
+    assert.equal(url.host,'data.3dbag.nl');assert.equal(url.searchParams.get('typeNames'),'BAG3D:lod12');
+    return Response.json({type:'FeatureCollection',features});
+  }};
+  const result=await addRegionalHeights(local,buildings,options);
+  assert.deepEqual(result.buildings[0].height,{metres:15,source:'3dbag-roof',estimated:false});
+  assert.equal(result.count,1);
+  for(let i=1;i<buildings.length;i++)assert.equal(result.buildings[i],buildings[i]);
+  assert.equal((await addRegionalHeights(local,[buildings[0],buildings[0]],options)).count,0);
+  assert.equal((await addRegionalHeights({...local,outputMode:'2d'},buildings,options)).count,0);
+  assert.equal(calls,1);
+});

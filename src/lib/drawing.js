@@ -6,7 +6,7 @@ import {waterDrawingOutlines} from './water-outlines.js';
 import {footprintIndex} from './footprint-index.js';
 import {lineOutsideFootprints} from './footprint-mask.js';
 import {selectionPolicy} from './selection-policy.js';
-import {printPointBudget} from './area-plan.js';
+import {printPointBudget,printCapacity} from './area-plan.js';
 import polygonClipping from 'polygon-clipping';
 
 const path=points=>points.map(([x,y],i)=>`${i?'L':'M'} ${x.toFixed(2)} ${y.toFixed(2)}`).join(' ');
@@ -94,10 +94,24 @@ export async function prepareMapDrawing(state,{geometry=createGeometry(state),fr
     return result;
   }
   async function lines(records){
-    const result=[];
+    // Adjacent tiles and provider retries can deliver the same plotter stroke in either direction.
+    const result=[],seen=new Set();
+    const pointKey=([x,y])=>Math.round(x*1e6)+','+Math.round(y*1e6);
     for(let i=0;i<records.length;i+=128){
       for(const record of records.slice(i,i+128))for(const points of clip(roadPoints(record),frame)){
-        if(points.length>=2)result.push({points,path:path(points),scale:record.scale||1,roadClass:record.roadClass});
+        const style=(record.roadClass??'')+'/'+(record.scale||1)+'/';
+        let run=[];
+        const flush=()=>{if(run.length>1)result.push({points:run,path:path(run),scale:record.scale||1,roadClass:record.roadClass});run=[];};
+        let previous=points[0],previousKey=previous&&pointKey(previous);
+        for(let j=1;j<points.length;j++){
+          const point=points[j],key=pointKey(point);
+          if(key===previousKey)continue;
+          const edge=style+(key<previousKey?key+'|'+previousKey:previousKey+'|'+key);
+          if(seen.has(edge))flush();
+          else{seen.add(edge);if(!run.length)run.push(previous);run.push(point);}
+          previous=point;previousKey=key;
+        }
+        flush();
       }
       await pause();
     }
@@ -106,7 +120,7 @@ export async function prepareMapDrawing(state,{geometry=createGeometry(state),fr
   const rawBuildings=joinRoofFragments((data.buildings??[]).filter(b=>!b.part||b.outline));
   const clipped=await areas(rawBuildings);
   const lod=prepareBuildingLod(clipped,{minArea:state.minBuildingArea,tolerance:.06,maxBuildings:Infinity});
-  const budget=printPointBudget(wMm,hMm,selectionPolicy(state.renderBbox,'2d').maxMapPoints);
+  const budget=printPointBudget(wMm,hMm,Math.floor(printCapacity(state)*selectionPolicy(state.renderBbox,'2d').maxMapPoints));
   const retained=limitCityFootprints(lod.buildings,budget,Infinity,state);
   const buildingStats={...lod.stats,shown:retained.length,omitted:rawBuildings.length-retained.length,
     estimated:retained.filter(b=>b.height?.estimated).length};

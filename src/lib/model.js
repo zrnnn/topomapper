@@ -1,4 +1,4 @@
-import {MAX_MODEL_LINE_POINTS,maxModelWidth,MIN_DETAIL_MM} from './area-plan.js';
+import {MAX_MODEL_LINE_POINTS,printCapacity,maxModelWidth,MIN_DETAIL_MM} from './area-plan.js';
 import {manifoldMesh} from './mesh.js';
 import {DEFAULT_PRINT_WIDTH,modelColor,ULTRA_MESH_RESOLUTION,validateModelSettings} from './model-settings.js';
 import {modelTerrain,waterFootprint} from './water-surface.js';
@@ -22,9 +22,6 @@ export const MATERIAL_INLAY_MM = 1;
 export const BOTTOM_SKIN_MM = 0.2;
 const MAX_LEVEL_INLAY_RELIEF_MM = MATERIAL_INLAY_MM / 2;
 const DENSE_SURFACE_POINTS = 20000;
-// Leave terrain between close material walls. This is well below nozzle width
-// and avoids nearly coincident faces when cutting the sockets.
-const SURFACE_CLEARANCE_MM = .025;
 
 const DEFAULT_STREET_RISE_MM=.5;
 export const MODEL_SURFACES = [
@@ -154,8 +151,8 @@ function printableBuildings(buildings,scaled,scale,settings,detail){
     joinedFootprints:joined,coveredFootprints:covered}};
 }
 export function modelInput(state, settings) {
-  const maxWidth=maxModelWidth(state.wMm,state.hMm);
-  if(settings.width>maxWidth)throw new Error(`Check width: use a value up to ${maxWidth} mm to fit this frame on a 300 × 300 mm print.`);
+  const maxWidth=maxModelWidth(state.wMm,state.hMm,settings.layout);
+  if(settings.width>maxWidth)throw new Error(`Check width: use a value up to ${maxWidth} mm to fit this frame on the selected print layout.`);
   const scale=settings.width/state.wMm;
   const terrainData=settings.terrain ? state.terrainData : {...state.terrainData,h:new Float32Array(state.terrainData.h.length),delta:0};
   const scaled={...state,wMm:settings.width,hMm:state.hMm*scale,terrainData};
@@ -174,11 +171,14 @@ export function modelInput(state, settings) {
   const buildings=settings.buildings?clipBuildings(scaleRecords(state.osmData?.buildings?.filter(b=>!b.hide3d),scale,{width:scaled.wMm,height:scaled.hMm,contains:geometry.isInShape}),shape,()=>clippedFootprintIssues++):[];
   const buildingLod=printableBuildings(buildings.map(b=>printableCourtyards(b,MIN_PRINT_WIDTH_MM)),scaled,scale,settings,detail);
   const roads=settings.roads?lines(state.osmData?.roadLines,'roads',settings.roadWidth):[];
+  const water=settings.water?areas(state.osmData?.waterAreas):[];
+  const flowLines=water.some(r=>r.waterProfile==='flowing')?(state.osmData?.waterLines??[])
+    .filter(line=>!line.underground).flatMap(line=>geometry.clipPolylineToPolygon(roadPoints(line).map(([x,y])=>[x*scale,y*scale]),shape)):[];
   const urbanBlocks=buildingLod.buildings.filter(building=>building.detailSource==='urban').length;
   const nearbyHeights=buildingLod.buildings.some(b=>!b.landmarkModel&&!hasHeightEvidence(b.height))
     ?neighborhoodHeights(buildings,detail.metresPerMm):undefined;
   return {state:scaled,nearbyHeights,buildings:separateBuildingParts(buildingLod.buildings,scaled.wMm,scaled.hMm),buildingStats:{...buildingLod.stats,urbanBlocks},clippedFootprintIssues,narrowRoads,
-    water:settings.water?areas(state.osmData?.waterAreas):[],green:settings.green?areas(state.osmData?.greenAreas):[],
+    water,flowLines,green:settings.green?areas(state.osmData?.greenAreas):[],
     roads,rivers:settings.rivers?lines(state.osmData?.waterLines,'rivers',settings.riverWidth):[]};
 }
 export function modelInputKey(settings){
@@ -221,39 +221,30 @@ function printableSurface(engine,section,keep){
 // Footprint extrusions own their plan area at every height, including when a
 // road is configured to rise above nearby roofs.
 export function surfaceSections(engine,input,settings,keep,{joinSegments,waterMask,buildingFootprints=[]}={}){
+  // Height controls change the embossing, never which feature owns a crossing.
   const layers=MODEL_SURFACES.map((layer,priority)=>({
     ...layer,priority,riseMm:surfaceRise(layer,input.state,settings),
     rings:layer.linear?lineRings(input[layer.key],{joinSegments}):input[layer.key].flatMap(record=>record.polygons.flat())
-  })).filter(layer=>layer.rings.length).sort((a,b)=>b.riseMm-a.riseMm||(Number(b.key==='water')-Number(a.key==='water'))||b.priority-a.priority);
+  })).filter(layer=>layer.rings.length).reverse();
   if(!layers.length)return [];
-  // Keep a narrow ground-colored rim and avoid coplanar side cuts at the frame.
   const frame=createGeometry(input.state).getClipPolygon();
   waterMask??=waterFootprint(engine,input.water,frame,keep);
   const outline=keep(new engine.CrossSection([frame],'NonZero'));
   const inset=keep(outline.offset(-.06,'Miter'));
-  const result=[];
   const buildingRings=buildingFootprints.flatMap(record=>record.polygons.flat());
-  const buildings=buildingRings.length?keep(keep(new engine.CrossSection(buildingRings,'NonZero')).offset(SURFACE_CLEARANCE_MM,'Miter')):null;
-  let covered,riverReach;
-  for(const [i,layer] of layers.entries()){
+  let occupied=buildingRings.length?keep(new engine.CrossSection(buildingRings,'NonZero')):null;
+  const result=[];
+  for(const layer of layers){
     let section=layer.key==='water'?waterMask:keep(new engine.CrossSection(layer.rings,'NonZero'));
-    if(layer.key==='rivers')riverReach=section;
-    if(waterMask && (layer.key==='rivers'||layer.key==='green'))section=keep(section.subtract(waterMask));
-    let clipped=keep(section.intersect(inset));
-    let visible=covered?keep(clipped.subtract(covered)):clipped;
-    if(!layer.linear){
-      const separated=keep(visible.offset(-SURFACE_CLEARANCE_MM,'Miter'));
-      if(!separated.isEmpty()){
-        // The narrow raised reach meets the water skin at its mouth. Keep
-        // the clearance along banks away from that shared water surface.
-        visible=layer.key==='water'&&riverReach?keep(separated.add(keep(visible.intersect(riverReach)))):separated;
-      }
-    }
-    if(buildings)visible=keep(visible.subtract(buildings));
+    if(waterMask&&(layer.key==='rivers'||layer.key==='green'))section=keep(section.subtract(waterMask));
+    let visible=keep(section.intersect(inset));
+    if(occupied)visible=keep(visible.subtract(occupied));
     const printable=printableSurface(engine,visible,keep);
-    if(!printable.isEmpty())result.push({...layer,section:printable,color:modelColor(settings,layer.key)});
-    if(layer.linear&&printable!==visible)clipped=keep(clipped.subtract(keep(visible.subtract(printable))));
-    if(i<layers.length-1)covered=covered?keep(covered.add(clipped)):clipped;
+    if(printable.isEmpty())continue;
+    result.push({...layer,section:printable,color:modelColor(settings,layer.key)});
+    // Share the actual boundary. Insetting each color independently creates
+    // terrain filaments along shores and leaves gaps between adjacent inlays.
+    if(layer!==layers.at(-1))occupied=occupied?keep(occupied.add(printable)):printable;
   }
   return result.sort((a,b)=>a.priority-b.priority);
 }
@@ -286,14 +277,14 @@ function packSolid(solid,heightMm,withColors) {
   const vertex=i=>{
     const r=root(i);if(index[r])return index[r]-1;
     const j=r*stride,id=v.length;
-    v.push([raw.vertProperties[j],heightMm-raw.vertProperties[j+1],raw.vertProperties[j+2]]);
+    v.push([raw.vertProperties[j],heightMm===null?raw.vertProperties[j+1]:heightMm-raw.vertProperties[j+1],raw.vertProperties[j+2]]);
     index[r]=id+1;
     return id;
   };
   const channel=i=>Math.round(Math.max(0,Math.min(1,raw.vertProperties[i]??.7))*255);
   for(let i=0;i<raw.triVerts.length;i+=3) {
     const first=raw.triVerts[i],a=vertex(first),b=vertex(raw.triVerts[i+1]),c=vertex(raw.triVerts[i+2]);
-    t.push([c,b,a]);
+    t.push(heightMm===null?[a,b,c]:[c,b,a]);
     if(withColors){
       const j=first*stride+3,key=channel(j)*65536+channel(j+1)*256+channel(j+2);
       if(!palette.has(key))palette.set(key,'#'+key.toString(16).padStart(6,'0'));
@@ -306,7 +297,7 @@ function packSolid(solid,heightMm,withColors) {
   return mesh.precisionWarning?repairMeshSeams(mesh):mesh;
 }
 
-function printableMesh(solid,heightMm,withColors=false){
+export function printableMesh(solid,heightMm,withColors=false){
   const mesh=packSolid(solid,heightMm,withColors);
   if(!mesh.precisionWarning)return mesh;
   // Cut interfaces can contain slivers smaller than the float32 file grid.
@@ -322,18 +313,19 @@ function printableMesh(solid,heightMm,withColors=false){
   }finally{clean.delete();}
 }
 
-export async function buildModel(engine, state, settings, progress=()=>{},{colorMesh=true,input}={}) {
+export async function buildModel(engine, state, settings, progress=()=>{},{colorMesh=true,input,plateGeometry=false,platesOnly=false}={}) {
   validateModelSettings(settings);
   if(!state.terrainData) throw new Error('Load an area before building a model.');
   input??=modelInput(state,settings);
   const s=input.state;
   const reliefHeight=terrainReliefHeight(s,settings.relief);
   const areaRecords=[...(settings.buildings?input.buildings:[]),...(settings.water?input.water:[]),...(settings.green?input.green:[])];
-  let areaPoints=0;for(const record of areaRecords)for(const polygon of record.polygons)for(const ring of polygon){areaPoints+=ring.length;if(areaPoints>150000)throw new Error('Area geometry exceeds 150,000 points. Select a smaller area or disable buildings / area layers.');}
+  const capacity=printCapacity(s),areaLimit=Math.floor(150000*capacity);
+  let areaPoints=0;for(const record of areaRecords)for(const polygon of record.polygons)for(const ring of polygon){areaPoints+=ring.length;if(areaPoints>areaLimit)throw new Error('Area geometry exceeds the print-size point budget. Select a smaller area or disable buildings / area layers.');}
   const linePoints=[...input.roads,...input.rivers].reduce((n,line)=>n+roadPoints(line).length,0);
-  if(linePoints>MAX_MODEL_LINE_POINTS)throw new Error('Street/river geometry is too large for browser modeling. Select a smaller area or disable those layers.');
+  if(linePoints>MAX_MODEL_LINE_POINTS*capacity)throw new Error('Street/river geometry is too large for browser modeling. Select a smaller area or disable those layers.');
   const layerPoints=areaPoints+linePoints;
-  const {Manifold,CrossSection}=engine, owned=[];
+  const {Manifold}=engine, owned=[];
   const keep=object=>{owned.push(object);return object;};
   const colored=(solid,color)=>{const c=rgb(color);return keep(solid.setProperties(3,(p)=>{p[0]=c[0];p[1]=c[1];p[2]=c[2];}));};
   const counts={buildings:settings.buildings?input.buildings.length:0,roads:settings.roads?input.roads.length:0,water:settings.water?input.water.length:0,green:settings.green?input.green.length:0,rivers:settings.rivers?input.rivers.length:0};
@@ -420,18 +412,18 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
       }
     }
     const sections=surfaceSections(engine,input,settings,keep,{waterMask:profile.mask,buildingFootprints:[...buildingFootprints]});
-    let waterInsert;
     for(const layer of sections){
       const {section,riseMm,name,color,key}=layer;
       progress({percent:54+overlays.length*7,detail:`Building ${name} geometry`});
-      const water=key==='water';
       let solid;
       try{solid=drape(section,riseMm,key);}
       catch(error){
         if(error.name!=='ManifoldError')throw error;
       }
       if(solid?.status()!=='NoError'){
-        const repaired=keep(section.simplify(.005));
+        // Simplification can cut across a concave corner owned by another
+        // material. Keep a repaired insert inside its assigned footprint.
+        const repaired=keep(keep(section.simplify(.005)).intersect(section));
         if(!repaired.isEmpty()){
           try{solid=drape(repaired,riseMm,key);}
           catch(error){throw new Error(`${name} geometry could not be modeled. Reduce the area or disable this layer.`,{cause:error});}
@@ -439,7 +431,6 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
         }
       }
       if(solid?.status()!=='NoError')throw new Error(`${name} geometry could not be modeled. Reduce the area or disable this layer.`);
-      if(water)waterInsert=solid;
       if(!solid.isEmpty())overlays.push({layer:key,name,color,solid});
     }
     if(buildingInlay){
@@ -461,25 +452,32 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
         materials.push({layer,name,color,solid:part});
       }
     }
-    // Cut one continuous socket for the surface layers. Joining their
-    // individual colored solids here would recreate seams inside the socket.
-    let socket=buildingInlay;
-    if(waterInsert){
-      // The finished lake insert shares its horizontal cap with the lakebed
-      // replacement. Cut its exact solid so readers need not resolve thin
-      // coincident faces after converting the terrain to file precision.
-      socket=keep(Manifold.union(materials.map(part=>part.solid)));
-    }else if(sections.length){
-      const section=keep(CrossSection.union(sections.map(layer=>layer.section)));
-      if(buildingBody){
-        const column=keep(section.extrude(profile.top+1));
-        const combined=keep(column.add(buildingBody));
-        socket=flat?keep(combined.trimByPlane([0,0,1],flatBottom)):keep(combined.intersect(socketBand));
-        socket=profile.above(socket,profile.bottomZ+BOTTOM_SKIN_MM);
-      }else socket=drape(section,sections[0].riseMm);
+    // Use the finished inserts as the cutters. A second extrusion of their
+    // combined outline can disagree along slopes, islands and overhangs.
+    const inserts=materials.map(part=>part.solid);
+    let ground=terrain;
+    if(inserts.length){
+      try{
+        const socket=inserts.length===1?inserts[0]:keep(Manifold.union(inserts));
+        ground=keep(terrain.subtract(socket));
+        if(ground.status()!=='NoError'||ground.isEmpty())ground=null;
+      }catch(error){
+        if(error.name!=='ManifoldError')throw error;
+        ground=null;
+      }
+      if(!ground){
+        ground=terrain;
+        for(const {solid,name} of materials){
+          try{
+            ground=keep(ground.subtract(solid));
+            if(ground.status()==='NoError'&&!ground.isEmpty())continue;
+          }catch(error){
+            throw new Error('The terrain socket for '+name+' could not be prepared.',{cause:error});
+          }
+          throw new Error('The terrain socket for '+name+' could not be prepared.');
+        }
+      }
     }
-    const ground=socket?keep(terrain.subtract(socket)):terrain;
-    if (ground.status()!=='NoError'||ground.isEmpty()) throw new Error('Terrain inlay sockets could not be prepared.');
     materials.unshift({layer:'terrain',name:settings.terrain?'Terrain':'Base',color:modelColor(settings,'terrain'),solid:ground});
     progress({detail:'Checking the final surface and material volumes'});
     // Join the original terrain and overlays for single-material exports.
@@ -487,33 +485,32 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
     // that an STL reader cannot distinguish after it welds the vertices.
     // The top of the lake insert is flush with the leveled terrain. Expose
     // its material explicitly on the fused colored preview.
+    const waterInsert=materials.find(part=>part.layer==='water')?.solid;
     const exteriorTerrain=colorMesh && waterInsert?keep(terrain.subtract(waterInsert)):terrain;
-    const exterior=[{solid:exteriorTerrain,color:modelColor(settings,'terrain')},...overlays];
+    const exterior=[{solid:exteriorTerrain,color:modelColor(settings,'terrain')},...materials.slice(1)];
     let fused=keep(Manifold.union(exterior.map(({solid,color})=>colorMesh?colored(solid,color):solid)));
     const insertVolume=materials.slice(1).reduce((sum,part)=>sum+part.solid.volume(),0);
-    let partVolume=ground.volume()+insertVolume;
+    const partVolume=ground.volume()+insertVolume;
     const volumesMatch=()=>Math.abs(partVolume-fused.volume())<=Math.max(.001,partVolume*1e-5);
     const validFusion=()=>fused.status()==='NoError'&&!fused.isEmpty();
-    if(validFusion()&&!volumesMatch()&&materials.length>1){
-      progress({detail:'Matching terrain sockets to the finished map layers'});
-      // The combined footprint cutter can lose small regions in a dense tile
-      // mosaic. Cut with the finished inserts when the volume check detects
-      // a mismatch so the 3MF does not contain overlapping materials.
-      const inserts=keep(Manifold.union(materials.slice(1).map(part=>part.solid)));
-      if(inserts.status()==='NoError'&&!inserts.isEmpty()){
-        const exactGround=keep(terrain.subtract(inserts));
-        if(exactGround.status()==='NoError'&&!exactGround.isEmpty()){
-          materials[0].solid=exactGround;
-          partVolume=exactGround.volume()+insertVolume;
-        }
-      }
-    }
     if(!validFusion()||!volumesMatch()){
       fused=keep(Manifold.union(materials.map(({solid,color})=>colorMesh?colored(solid,color):solid)));
     }
     if (!validFusion()) throw new Error('Solid fusion failed. Reduce model detail or disable a layer.');
     const volume=fused.volume();
     if (!volumesMatch()) throw new Error('Layer volumes differ from the fused model. Reduce mesh detail and retry.');
+    // Keep the native solids in print coordinates for plate cuts. Reopening a
+    // rounded mesh can move shallow material boundaries on a large map.
+    function printSolids(){
+      const transform=[1,0,0,0, 0,-1,0,0, 0,0,1,0, 0,s.hMm,-profile.bottomZ,1];
+      const retained=[];
+      const retain=solid=>{const copy=solid.transform(transform);retained.push(copy);return copy;};
+      const dispose=()=>{for(const solid of retained.splice(0))solid.delete();};
+      try{
+        return {fused:retain(fused),parts:materials.map(part=>({...part,solid:retain(part.solid)})),dispose};
+      }catch(error){dispose();throw error;}
+    }
+    if(platesOnly)return printSolids();
     const onBed=solid=>profile.bottomZ?keep(solid.translate([0,0,-profile.bottomZ])):solid;
     const mesh=printableMesh(onBed(fused),s.hMm,colorMesh);
     const parts=materials.map(({layer,name,color,solid})=>({layer,name,color,mesh:materials.length===1?mesh:printableMesh(onBed(solid),s.hMm)}));
@@ -523,6 +520,9 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
       credits.push('Map data © OpenStreetMap contributors (https://www.openstreetmap.org/copyright)');
       if (state.mapSource?.includes('OpenFreeMap')) credits.push('OpenMapTiles / OpenFreeMap');
       if(input.buildings.some(b=>b.height?.source==='nyc-roof'))credits.push('NYC Open Data / NYC Office of Technology and Innovation building footprints');
+      if(state.mapSource?.includes('Overture Maps Foundation'))credits.push('Overture Maps Foundation (overturemaps.org)');
+      if(input.buildings.some(b=>b.height?.source==='3dbag-roof'))credits.push('Heights derived from 3DBAG by the 3D geoinformation research group (TU Delft) and 3DGI, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), https://docs.3dbag.nl/en/copyright/');
+      if(input.buildings.some(b=>b.height?.source==='berlin-roof'))credits.push('Geoportal Berlin / Umweltatlas building heights');
       if (state.mapSource?.includes('VersaTiles')) credits.push('VersaTiles / Shortbread');
     }
     if(landmarkCredits.size)credits.push([...landmarkCredits].join(' · '));
@@ -530,6 +530,7 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
     const result={mesh,parts,credits:credits.filter(Boolean).join(' · '),landmarkCount,landmarkFallbacks,counts,buildingStats:input.buildingStats,footprintIssues,
       directBuildings:[...printableBuildings].filter(record=>record.detailSource==='osm').length,narrowRoads:input.narrowRoads,width:s.wMm,height:s.hMm,reliefHeight:profile.reliefHeight,totalHeight:fused.boundingBox().max[2]-profile.bottomZ,meshSpacing,triangles:mesh.t.length,volume,settings:{...settings},precisionWarning};
     progress({percent:100,detail:`Ready · ${mesh.t.length.toLocaleString()} triangles`});
+    if(plateGeometry)result.plateGeometry=printSolids();
     return result;
   } finally { owned.reverse().forEach(object=>object.delete()); }
 }

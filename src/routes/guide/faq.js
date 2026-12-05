@@ -1,5 +1,7 @@
 export const faq = [
   {id:'faq-area',title:'Choosing an area',questions:[
+    ['Can I make a map larger than my printer or paper?', 'In Area → Shape and size, enable Assemble multiple plates or sheets. Set up to four columns and four rows and enter the usable side after margins. For a square map, 4 × 4 pieces at 200 mm give 800 × 800 mm. Set 250 mm for a one-metre map. The preview grid shows the joins. Extract the ZIP and arrange R1-C1 in the northwest corner. Print each file at 100%.'],
+    ['How do I leave space for a brim or prime tower?', 'Choose a usable side smaller than your physical build plate. Tiled 3MF projects start with skirt and brim off. Select your printer and check clearance in the slicer before enabling either. Keep the same orientation and filament-to-slot mapping for every piece.'],
     ['Where should I start?', 'Try Matterhorn for terrain or Colosseum for buildings. For a first city print, zoom to a few blocks so that individual streets and roofs have room on the model.'],
     ['Which part of the map will I get?', 'The bright area inside the frame is included. Drag the map to move the ground underneath it. Under Shape and size, pick the outline and its physical dimensions.'],
     ['How do I include more of a city?', 'Zoom out in Area and load the map again. Zooming or orbiting an existing preview changes your view of the same selection.'],

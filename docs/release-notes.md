@@ -1,4 +1,12 @@
-# Topomapper 0.7.4
+# Topomapper 0.8.0
+
+- **Make a map larger than one build plate or sheet.** Choose up to four rows and four columns in **Area → Shape and size**. The preview shows the joins. Each 3D piece or 2D sheet has a row and column number in the download. Assemble the pieces at 100% scale.
+- **Cleaner multicolor prints.** Terrain, green areas, water, rivers, roads and buildings meet along shared boundaries. Roads stay visible across parks and water. Lakes and seas keep a level surface, and mapped river channels follow the terrain. Each numbered 3MF uses the same filament order.
+- **Detail follows the finished size.** A larger assembled map can retain features that would be too small on a single plate. The 2D artwork keeps its own line widths for paper, laser and plotter work.
+- **More sources for city buildings.** The editor can use Overture building tiles alongside OpenStreetMap and other vector sources. Small 3D selections can use surveyed building heights in Berlin, New York and the European Netherlands when footprints match. Existing building data remains available if an additional source is busy.
+- **Reliable repeat downloads.** If the browser releases a prepared tiled model, the editor can rebuild it from the loaded map and finish the download without fetching the area again.
+
+## Topomapper 0.7.4
 
 - Buildings use the finished map scale. Ordinary roofs have a 0.5 mm minimum rise above local terrain. Hillside prints keep their uphill walls, and dense cities keep a clearer distinction between low blocks and towers.
 - Narrow courtyard walls are checked locally. Small roofs in a multipart vector feature can join adjacent printable blocks where roads and water leave space. Larger courtyards stay open.

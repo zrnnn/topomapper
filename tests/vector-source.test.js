@@ -112,3 +112,19 @@ test('Stream reads can cancel a stalled body, reuse a single owned chunk and det
   assert.equal(await read(bytes),bytes);
   assert.equal((await read(bytes.subarray(0,8))).buffer.byteLength,8);
 });
+
+test('An Overture host ignoring byte ranges is cancelled, and a damaged header can be requested again',async()=>{
+  const {openBuildingArchive}=await import('../src/lib/overture-buildings.js');
+  let cancelled=false,calls=0;
+  const options={release:'2026-01-01.9',fetchImpl:async(_url,{headers})=>{
+    assert.equal(headers.Range,'bytes=0-16383');calls++;
+    if(calls===1)return new Response(new ReadableStream({cancel(){cancelled=true;}}));
+    if(calls===2)return new Response(new Uint8Array(16384),{status:206,headers:{'Content-Range':'bytes 0-16383/50000'}});
+    return new Response(null,{status:429,headers:{'Retry-After':'70'}});
+  }};
+  await assert.rejects(openBuildingArchive(options),/range unavailable/);
+  assert.ok(cancelled);
+  await assert.rejects(openBuildingArchive(options),/magic number/);
+  await assert.rejects(openBuildingArchive(options),e=>e.status===429&&e.until>=Date.now()+69000);
+  assert.equal(calls,3);
+});

@@ -9,10 +9,11 @@ const MAX_PREVIEW_TRIANGLES=250000;
 const layerKeys=Object.keys(MODEL_LAYERS);
 
 // Raised layers include the visible edge down to the local ground. Their
-// downward-facing cap is buried. Flush water shares the colored terrain mesh.
-function solidMesh(solid,omitBottom=false){
+// downward-facing cap is buried. Flush water fits into the same socket as the printable insert.
+function solidMesh(solid,faces='all'){
   const raw=solid.getMesh(),stride=raw.numProp;
-  const v=[],t=[],faceMaterials=[],indices=new Map();
+  const v=[],t=[],indices=new Map();
+  const waterTop=faces==='water'?[]:null;
   const vertex=index=>{
     if(!indices.has(index)){
       const j=index*stride;
@@ -23,22 +24,19 @@ function solidMesh(solid,omitBottom=false){
   for(let i=0;i<raw.triVerts.length;i+=3){
     const a=raw.triVerts[i],b=raw.triVerts[i+1],c=raw.triVerts[i+2];
     const p=a*stride;
-    if(omitBottom){
+    if(faces!=='all'){
       const q=b*stride,r=c*stride,coords=raw.vertProperties;
       const ux=coords[q]-coords[p],uy=coords[q+1]-coords[p+1];
       const vx=coords[r]-coords[p],vy=coords[r+1]-coords[p+1];
       const nz=ux*vy-uy*vx;
-      if(nz<0){
-        // A diagonal sidewall cut at a grid crossing can lean by a few
-        // float32 steps. Use its normal direction, independent of face size.
-        const uz=coords[q+2]-coords[p+2],vz=coords[r+2]-coords[p+2];
-        if(-nz>.001*(Math.abs(uy*vz-uz*vy)+Math.abs(uz*vx-ux*vz)))continue;
-      }
+      const uz=coords[q+2]-coords[p+2],vz=coords[r+2]-coords[p+2];
+      const side=.001*(Math.abs(uy*vz-uz*vy)+Math.abs(uz*vx-ux*vz));
+      if(waterTop)waterTop.push(nz>side);
+      else if(nz < -side)continue;
     }
     t.push([vertex(a),vertex(b),vertex(c)]);
-    if(stride>3)faceMaterials.push(raw.vertProperties[p+3]);
   }
-  return {v,t,faceMaterials};
+  return {v,t,waterTop};
 }
 
 const emptySurface=()=>({v:[],t:[],colors:[],faceLayers:[]});
@@ -112,7 +110,7 @@ export function buildQuickModel(engine,state,settings,input,{displayOnly=false}=
       mesh.v.push([x,s.hMm-y,height]);
     }
     for(let i=0;i<part.t.length;i++){
-      const faceLayer=part.faceMaterials?.[i]>.5?waterLayer:bodyLayer;
+      const faceLayer=part.waterTop?.[i]?waterLayer:bodyLayer;
       mesh.t.push(part.t[i].map(idx=>idx+offset).reverse());
       mesh.colors.push(colors[faceLayer]);
       mesh.faceLayers.push(faceLayer);
@@ -136,7 +134,7 @@ export function buildQuickModel(engine,state,settings,input,{displayOnly=false}=
       // Remove buried walls before displaying this batch as one roof surface.
       const ceiling=roofs.boundingBox().max[2]+1;
       const exposed=keep(roofs.intersect(terrain.band(()=>ceiling,z=>Math.max(bottomZ+BOTTOM_SKIN_MM,z-MATERIAL_INLAY_MM))));
-      add(solidMesh(exposed,true),'buildings');
+      add(solidMesh(exposed,'exposed'),'buildings');
       for(const entry of sloped)drawn.add(entry.record);
     }
     const buildingFootprints=new Set();
@@ -148,16 +146,18 @@ export function buildQuickModel(engine,state,settings,input,{displayOnly=false}=
       if(key==='water')continue;
       const solid=drape(section,riseMm,key);
       if(solid.status()!=='NoError')throw new Error('A map layer could not follow the terrain. Try a smaller area or turn the layer off.');
-      add(solidMesh(keep(solid.simplify(.005)),true),key);
+      add(solidMesh(keep(solid.simplify(.005)),'exposed'),key);
     }
     const wet=sections.find(layer=>layer.key==='water')?.section;
     if(wet){
-      // Fuse the exposed water with the terrain before drawing the surface.
-      const skin=layerBuilder(terrain,settings,keep)(wet,0,'water');
-      const dry=keep(keep(terrain.ground.subtract(skin)).setProperties(1,p=>{p[0]=0;}));
-      const blue=keep(skin.setProperties(1,p=>{p[0]=1;}));
-      const base=keep(keep(dry.add(blue)).simplify(.003));
-      add(solidMesh(base),'terrain');
+      // Split the finished terrain once at the water boundary. Its upward
+      // faces already carry the real lake level or river gradient. Drawing
+      // a second cap on the same plane produces diagonal streaks.
+      const column=keep(wet.extrude(terrain.top+1));
+      const [water,dry]=terrain.ground.split(column);
+      keep(water);keep(dry);
+      add(solidMesh(dry),'terrain');
+      add(solidMesh(water,'water'),'terrain');
     }else if(terrain.mask) add(solidMesh(terrain.ground),'terrain');
     else {
       for(let i=terrain.mesh.topVertices;i<terrain.mesh.v.length;i++)terrain.mesh.v[i][2]=bottomZ;

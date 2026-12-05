@@ -1,4 +1,5 @@
-export const MAX_PRINT_MM=300;
+import {singleSheet} from './print-layout.js';
+export const MAX_PRINT_MM=singleSheet.bed;
 export const MIN_PRINT_WIDTH_MM=.4;
 export const MIN_DETAIL_MM=0.2;
 export const PRINT_DETAIL_MM=0.5;
@@ -10,8 +11,14 @@ export function metresPerPrintMm(bounds,width){
   return (bounds.ne.lng-bounds.sw.lng)*Math.PI/180*6371008.8*Math.cos(latitude)/width;
 }
 
-export function maxModelWidth(width,height){
-  return Math.floor(MAX_PRINT_MM*Math.min(1,width/height)*100)/100;
+export function maxModelWidth(width,height,layout=singleSheet){
+  return Math.floor(layout.bed*Math.min(layout.columns,layout.rows*width/height)*100+1e-8)/100;
+}
+
+// Grow bounded work allowances with the printed area. A larger grid at the
+// same physical size needs no extra source data or modelling memory.
+export function printCapacity({wMm,hMm}){
+  return Math.max(1,Math.min(2,Math.sqrt((wMm||200)*(hMm||140))/MAX_PRINT_MM));
 }
 
 export function printPointBudget(width,height,maximum) {
@@ -54,7 +61,8 @@ export function detailPlan(bounds,width=200,height=140,overview=false,mode='2d')
   // Sparse source coverage and city budgets can warrant a coarser terrain
   // grid than the smallest vector feature. Size each axis independently.
   const pitch=km2>25?1:PRINT_DETAIL_MM;
-  const count=mm=>1+Math.ceil(Math.min(MAX_PRINT_MM,mm)*MAP_DETAIL_MULTIPLIER/pitch);
+  const samplesPerMm=Math.min(MAP_DETAIL_MULTIPLIER/pitch,1200/Math.max(width,height));
+  const count=mm=>1+Math.ceil(mm*samplesPerMm);
   const rows=count(height),cols=count(width),samples=Math.max(rows,cols);
   const metresPerDetail=MIN_DETAIL_MM*Math.sqrt(km2*1e6/(width*height));
   const minArea=!overview&&km2<1?.04:mode==='3d'?.16:PRINT_DETAIL_MM**2;

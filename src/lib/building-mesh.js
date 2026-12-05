@@ -77,6 +77,45 @@ function mappedPyramid(engine,prism,{base,fraction},top,rise){
   }finally{clipped?.delete();outline?.delete();pyramid.delete();}
 }
 
+// A surveyed roof type does not specify every ridge. Reconstruct only a
+// rectangular, uncut footprint. Keep courtyards and complex roofs intact.
+function shapedRoof(building,polygon,top,height,metresPerMm,scale,state){
+  const shape=building.roofShape;
+  if(!['gabled','hipped','pyramidal'].includes(shape)||polygon.length!==1)return;
+  let points=openRing(polygon[0]);
+  if(points.length!==4||points.some(([x,y])=>x<=.001||y<=.001||x>=state.wMm-.001||y>=state.hMm-.001))return;
+  const length=(a,b)=>Math.hypot(b[0]-a[0],b[1]-a[1]);
+  for(let i=0;i<4;i++){
+    const a=points[(i+3)%4],b=points[i],c=points[(i+1)%4];
+    const sides=length(a,b)*length(b,c);
+    if(!sides||Math.abs((a[0]-b[0])*(c[0]-b[0])+(a[1]-b[1])*(c[1]-b[1]))>.09*sides)return;
+  }
+  if(points.reduce((sum,[x,y],i)=>{const [u,v]=points[(i+1)%4];return sum+x*v-y*u;},0)<0)points.reverse();
+  if(length(points[0],points[1])<length(points[1],points[2]))points.push(points.shift());
+  const [a,b,c,d]=points,span=length(a,d),long=length(a,b);
+  if(span<.8)return;
+  const mapped=Number(building.roofHeightM);
+  // Inconsistent tags that leave no building below a conventional roof
+  // cannot establish its eaves. Monument pyramids have their own geometry.
+  if(mapped>0&&mapped>=building.height?.metres)return;
+  const rise=Math.min(height-.4,Number.isFinite(mapped)&&mapped>0?mapped*scale/metresPerMm:Math.min(height*.3,span*.3));
+  if(rise<.2)return;
+  const mix=(p,q,t)=>[p[0]+(q[0]-p[0])*t,p[1]+(q[1]-p[1])*t];
+  const left=mix(a,d,.5),right=mix(b,c,.5);
+  const v=points.map(p=>[...p,0]).concat(points.map(p=>[...p,top-rise]));
+  const t=[[0,2,1],[0,3,2]];
+  for(let i=0;i<4;i++){const j=(i+1)%4;t.push([i,j,j+4],[i,j+4,i+4]);}
+  if(shape==='pyramidal'){
+    v.push([...mix(left,right,.5),top]);
+    for(let i=0;i<4;i++)t.push([i+4,(i+1)%4+4,8]);
+  }else{
+    const inset=shape==='hipped'?Math.min(.4,span/(2*long)):0;
+    v.push([...mix(left,right,inset),top],[...mix(right,left,inset),top]);
+    t.push([4,5,9],[4,9,8],[5,6,9],[6,7,8],[6,8,9],[7,4,8]);
+  }
+  return {v,t};
+}
+
 function repairFootprint(polygon,roof,engine){
   let rings,repaired=[];
   try{
@@ -173,7 +212,8 @@ export function* buildingMeshes(state, buildings, options = {}) {
       try{
         const top=roof(polygon);
         const prism=extrudeBuilding(polygon,0,top);
-        const mesh=building.pyramid&&options.engine?mappedPyramid(options.engine,prism,building.pyramid,top,height):prism;
+        const mesh=building.pyramid&&options.engine?mappedPyramid(options.engine,prism,building.pyramid,top,height):
+          (!followsSlope&&shapedRoof(building,polygon,top,height,metresPerMm,scale,state))||prism;
         yield {record:building,mesh,roof:top,followsSlope};
       }catch(error){
         if(!(error instanceof TriangulationError))throw error;

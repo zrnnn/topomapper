@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import {buildingHeight,parseBuildings,clipBuildings,buildingPath,prepareBuildingLod,coastlineAreas} from '../src/lib/buildings.js';
+import {buildingHeight,parseBuildings,clipBuildings,buildingPath,prepareBuildingLod,coastlineAreas,hasRoofCore} from '../src/lib/buildings.js';
 import {extrudeBuilding,buildBuildingMeshes} from '../src/lib/building-mesh.js';
 import {create3mf} from '../src/lib/three-mf.js';
 import {DESIGN_PRESETS,applyDesignPreset} from '../src/lib/presets.js';
@@ -10,6 +10,17 @@ import {createGeometry} from '../src/lib/geometry.js';
 const square=[[0,0],[10,0],[10,10],[0,10],[0,0]],hole=[[3,3],[3,7],[7,7],[7,3],[3,3]];
 const way=(id,ring,tags={building:'yes'})=>({type:'way',id,tags,geometry:ring.map(([lon,lat])=>({lat,lon}))});
 const project=(lat,lon)=>[lon,lat];
+
+test('A diagonal L-shaped roof keeps its printable wings in either winding',()=>{
+  const roof=[[0,0],[.4,1.45],[.11,1.53],[-.21,.37],[-.88,.56],[-.96,.27],[0,0]];
+  assert.ok(hasRoofCore([roof],.2));
+  assert.ok(hasRoofCore([roof.toReversed()],.2));
+  const slit=[[0,0],[2,0],[2,.06],[.06,.06],[.06,2],[0,2],[0,0]];
+  assert.equal(hasRoofCore([slit],.2),false);
+  const court=[[.05,.05],[.05,9.95],[9.95,9.95],[9.95,.05],[.05,.05]];
+  assert.equal(hasRoofCore([square,court],.2),false);
+});
+
 function checkSolid(mesh) {
   const edges=new Map();let volume=0;
   for(const t of mesh.t) {
@@ -86,7 +97,7 @@ test('3MF packages terrain/buildings as one assembly and escapes object names',a
   const xml=await zip.file('3D/3dmodel.model').async('string');
   assert.match(xml,/unit="millimeter"/);assert.match(xml,/A &amp; &quot;B&quot;/);
   assert.equal((xml.match(/<component objectid=/g)||[]).length,2);
-  assert.match(xml,/<build><item objectid="3"\/><\/build>/);
+  assert.match(xml,/<build><item objectid="3" transform="1 0 0 0 1 0 0 0 1 145 145 0"\/><\/build>/);
   assert.ok(zip.file('_rels/.rels'));assert.ok(zip.file('[Content_Types].xml'));
 });
 test('Purpose-based presets reset layer visibility and disable bold contours',()=>{
@@ -153,4 +164,29 @@ test('Rectangle clips retain canonical winding in both directions and omit edge-
   assert.deepEqual(clipBuildings([{polygons:[[square]]}],[[10,0],[12,0],[12,6],[10,6]]),[]);
   const trapezoid=[[1,1],[9,1],[8,8],[2,8],[1,1]];
   assert.deepEqual(clipBuildings([{polygons:[[trapezoid]]}],square.slice(0,4))[0].polygons,[[trapezoid]]);
+});
+
+test('Mapped rectangular roofs are closed solids at their original ridge height; courtyards keep their opening',()=>{
+  const state={wMm:100,hMm:100,terrainData:{rows:2,cols:2,h:[0,0,0,0],delta:0},renderBbox:{sw:{lat:0,lng:0},ne:{lat:.001,lng:.001}}};
+  const ring=[[10,20],[26,20],[26,26],[10,26],[10,20]],roof={height:buildingHeight({height:'14'}),polygons:[[ring]]};
+  const options={targetHeight:0,resolution:40,buildingScale:1,fallbackHeight:9};
+  const build=b=>buildBuildingMeshes(state,[b],options)[0].mesh;
+  const plain=build(roof),ridge=Math.max(...plain.v.map(v=>v[2])),volume=checkSolid(plain);
+  for(const roofShape of ['gabled','hipped','pyramidal']){
+    const shaped=build({...roof,roofShape,roofHeightM:3.2});
+    assert.ok(checkSolid(shaped)<volume);
+    assert.equal(Math.max(...shaped.v.map(v=>v[2])),ridge);
+    assert.equal(new Set(shaped.v.map(v=>v[2])).size,3);
+  }
+  const courtyard={...roof,polygons:[[ring,[[12,21],[12,24],[23,24],[23,21],[12,21]]]]};
+  assert.deepEqual(build({...courtyard,roofShape:'hipped'}),build(courtyard));
+});
+
+test('A full 300 mm map has a centered reference plate with brim clearance in both axes',async()=>{
+  const ring=[[0,0],[300,0],[300,300],[0,300],[0,0]];
+  const file=await create3mf([{name:'Terrain',mesh:extrudeBuilding([ring],0,2)}]);
+  const zip=await JSZip.loadAsync(await file.arrayBuffer());
+  const config=JSON.parse(await zip.file('Metadata/project_settings.config').async('string'));
+  assert.deepEqual(config.printable_area,['0x0','316x0','316x316','0x316']);
+  assert.match(await zip.file('3D/3dmodel.model').async('string'),/<build><item objectid="2" transform="1 0 0 0 1 0 0 0 1 8 8 0"\/>/);
 });

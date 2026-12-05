@@ -77,7 +77,7 @@ export function getHypsometricStops(scheme,mapFeatures) {
 };
 
 
-export async function renderReliefPixels(state,{width,height,alpha,pause=()=>{}}){
+export async function renderReliefPixels(state,{width,height,alpha,tile,pause=()=>{}}){
   const {getShapeHeightRange,getContourLevels,getZInterpolated}=createGeometry(state);
   const range=getShapeHeightRange();
   if(!range)return null;
@@ -160,9 +160,10 @@ export async function renderReliefPixels(state,{width,height,alpha,pause=()=>{}}
   const dx=1/Math.max(1,width-1),dy=1/Math.max(1,height-1);
   const span=range.maxNorm-range.minNorm;
   for(let y=0;y<height;y++){
-    const ny=y*dy;
+    const ny=tile?(tile.y+y*dy*tile.height)/state.hMm:y*dy;
     for(let x=0;x<width;x++){
-      const nx=x*dx,z=getZInterpolated(nx,ny);
+      const nx=tile?(tile.x+x*dx*tile.width)/state.wMm:x*dx;
+      const z=getZInterpolated(nx,ny);
       const {color:band}=getSmoothedBandColor(z,boundaries,bandColors);
       const color=applyReliefOverlay(band,shadeAt(nx,ny),span?(z-range.minNorm)/span:0);
       const index=(y*width+x)*4;

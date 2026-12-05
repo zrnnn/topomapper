@@ -393,3 +393,17 @@ test('2D city coverage can use a footprint source when the first manifest offers
   assert.equal(result.blocksOnly,false);
   assert.match(result.source,/VersaTiles/);
 });
+
+test('Detailed Overture tiles preserve parent IDs, measured heights and grounded parts',async()=>{
+  const {overtureSource}=await import('../src/lib/overture-buildings.js');
+  const tile={x:8800,y:5400,z:14},n=2**14;
+  const frame={...state,outputMode:'3d',renderBbox:{sw:{lng:8800/n*360-180,lat:yLatitude(5401/n)},ne:{lng:8801/n*360-180,lat:yLatitude(5400/n)}}};
+  const shape=[[[250,200],[750,200],[750,550],[250,550]]];
+  const decode=(layer,properties)=>decodeCityTile(polygonTile(shape,layer,properties),tile,frame,{source:overtureSource,cityBuildings:true}).data.buildings;
+  const parent=decode('building',{id:'g-parent',height:27,roof_shape:'gabled',sources:JSON.stringify([{dataset:'OpenStreetMap',record_id:'w845@7'}])})[0];
+  assert.equal(parent.osmRef,'way/845');assert.equal(parent.overtureId,'g-parent');assert.equal(parent.roofShape,'gabled');
+  const wing=decode('building_part',{id:'g-wing',building_id:'g-parent',height:13})[0];
+  assert.equal(wing.part,true);assert.equal(wing.overtureParent,'g-parent');assert.equal(wing.height.metres,13);
+  assert.deepEqual(decode('building_part',{height:13,min_height:4}),[]);
+  assert.deepEqual(decode('building_part',{building_id:'g-parent'}),[]);
+});

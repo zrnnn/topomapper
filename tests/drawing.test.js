@@ -91,3 +91,12 @@ test('Joining two tile fragments preserves a courtyard, independent adjacent hou
   buildings[1].tileRoofKey='different source';
   assert.equal((await prepareDrawing({...state,osmData:{buildings}})).buildings.length,4);
 });
+
+test('A laser stroke crossing a repeated tile edge is drawn once per road class in either direction',async()=>{
+  const road=(xs,roadClass='primary')=>({points:xs.map(x=>[x,20]),roadClass,scale:1});
+  const result=await prepareDrawing({...state,osmData:{roadLines:[road([20,30,40]),
+    road([50,40.00000001,30,20,10]),road([30,40],'residential')]}});
+  assert.deepEqual(result.roads.map(r=>[r.roadClass,r.points.map(([x])=>Math.round(x))]),[
+    ['primary',[20,30,40]],['primary',[50,40]],['primary',[20,10]],['residential',[30,40]]
+  ]);
+});

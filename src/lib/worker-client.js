@@ -1,4 +1,4 @@
-const workNames={terrain:'Elevation loading',map:'Map layer loading',drawing:'2D artwork preparation','drawing-relief':'Shaded relief','drawing-dxf':'DXF encoding','drawing-png':'PNG rendering','model-preview':'3D preview','model-display':'3D display buffers',model:'Printable model preparation','model-export':'Model file creation'};
+const workNames={terrain:'Elevation loading',map:'Map layer loading',drawing:'2D artwork preparation','drawing-relief':'Shaded relief','drawing-sheet':'Clipping the artwork to a sheet','drawing-dxf':'DXF encoding','drawing-png':'PNG rendering','model-preview':'3D preview','model-display':'3D display buffers',model:'Printable model preparation','model-export':'Model file creation'};
 const idle=new Map();
 export function disposeWorkers(){for(const {worker,timer} of idle.values()){clearTimeout(timer);worker.terminate();}idle.clear();}
 export function runWorker(type, payload, {signal,progress=()=>{},timeoutMs=180000,reuse=true,transfer=[]}={}) {

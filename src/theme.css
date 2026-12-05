@@ -458,3 +458,13 @@ input[type=range]::-moz-range-progress,input[type=range]::-moz-range-thumb { bac
   .studio-identity { flex-direction:column; align-items:flex-start; gap:1px; }
   .studio-identity .studio-wordmark { height:36px; }
 }
+
+#filamentList { padding:0; list-style:none; margin:.45rem 0; }
+#filamentList li { display:flex; gap:.45rem; align-items:center; font-size:.8rem; }
+#filamentList i { width:.85rem; height:.85rem; border-radius:50%; border:1px solid currentColor; flex:none; }
+
+.layout-toggle{display:flex;align-items:center;gap:.55rem;font-weight:600;margin:.8rem 0;cursor:pointer}
+.layout-toggle input{width:1rem;height:1rem;accent-color:var(--accent,#788265)}
+#tileOptions{padding:.75rem;border:1px solid var(--border,#d8d1c4);border-radius:.7rem;margin-bottom:.75rem}
+#tileOptions > .ui-label{margin-top:.7rem}
+#tileSummary{margin-top:.65rem}

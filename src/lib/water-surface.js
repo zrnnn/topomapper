@@ -1,3 +1,4 @@
+import {gradeRiverGrid} from './river-surface.js';
 import {createGeometry,ringBounds} from './geometry.js';
 import {footprintIndex} from './footprint-index.js';
 import {onMappedFootprint} from './footprint-mask.js';
@@ -222,6 +223,10 @@ export function modelTerrain(engine,input,settings,options,keep){
   const foundations=[];
   for(const building of input.buildings)if(building.landmarkModel?.foundation)foundations.push(building.landmarkModel.foundation);
   const conditionGrid=(grid,spacing)=>{
+    if(flowMask && scale){
+      const polygons=flowMask.decompose().map(piece=>keep(piece).toPolygons());
+      gradeRiverGrid(grid,spacing,polygons,input.flowLines??[],(x,y)=>geometry.getZInterpolated(x/s.wMm,y/s.hMm),scale);
+    }
     if(foundations.length)gradeFoundations(grid,spacing,foundations,s,geometry);
     if(bodies.length&&options.targetHeight>.2)gradeShoreline(grid,spacing,bodies,geometry.getClipPolygon(),bankWidth,scale);
   };

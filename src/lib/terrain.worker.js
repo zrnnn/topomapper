@@ -4,6 +4,11 @@ import {packPrintableMeshes} from './mesh-transfer.js';
 import manifoldWasm from 'manifold-3d/manifold.wasm?url';
 let enginePromise;
 let preparedModelInput;
+let savedPlates;
+function replacePlates(key,geometry){
+  savedPlates?.geometry.dispose();
+  savedPlates=geometry?{key,geometry}:null;
+}
 let preparedMapDrawing,preparedContours,preparedWaterContours,preparedDrawing;
 async function modelInputFor({state,settings,geometryRevision}){
   const {modelInput,modelInputKey,validateModelSettings}=await import('./model.js');
@@ -58,6 +63,13 @@ self.onmessage=async({data:{type,payload}})=>{
       }
       result={...preparedMapDrawing.value,contours,contoursOutsideWater:needsContours?preparedWaterContours.value:[]};
       preparedDrawing={key,data:result};
+    } else if(type==='drawing-sheet'){
+      const source=payload.drawing??(preparedDrawing?.key===payload.key?preparedDrawing?.data:null);
+      if(source){
+        if(payload.key&&payload.drawing)preparedDrawing={key:payload.key,data:source};
+        const {sheetDrawing}=await import('./tiled-drawing.js');
+        result={piece:sheetDrawing(source,payload.tile)};
+      }else result=null;
     } else if(type==='drawing-dxf') {
       const drawing=payload.drawing??(preparedDrawing?.key===payload.key?preparedDrawing?.data:null);
       if(drawing){
@@ -81,14 +93,41 @@ self.onmessage=async({data:{type,payload}})=>{
     } else if(type==='model') {
       self.postMessage({progress:{percent:2,detail:'Starting solid-modeling engine'}});
       const [engine,{buildModel}]=await Promise.all([getEngine(),import('./model.js')]);
+      replacePlates(null,null);
       result=await buildModel(engine,payload.state,payload.settings,progress=>self.postMessage({progress}),
-        {colorMesh:payload.display!==false,input:await modelInputFor(payload)});
+        {colorMesh:payload.display!==false,input:await modelInputFor(payload),plateGeometry:!!payload.plateKey});
+      if(result.plateGeometry){
+        replacePlates(payload.plateKey,result.plateGeometry);
+        delete result.plateGeometry;
+      }
     } else if(type==='model-display'){
       const {previewBuffers}=await import('./preview-buffers.js');
       result=previewBuffers(payload.mesh,payload.parts);
     } else if(type==='model-export') {
       self.postMessage({progress:'Encoding model file…'});
-      const {exportModel}=await import('./model-export.js');result=await exportModel(payload.model,payload.format);
+      if(payload.layout){
+        const {exportTiledModel}=await import('./tiled-model.js');
+        const engine=await getEngine();
+        const restoring=!savedPlates||savedPlates.key!==payload.plateKey;
+        if(restoring){
+          if(!payload.source){self.postMessage({result:{needsPlateGeometry:true}});return;}
+          const {buildModel}=await import('./model.js');
+          const source=payload.source;
+          replacePlates(null,null);
+          let percent=0;
+          const restoringProgress=update=>{
+            if(Number.isFinite(update.percent))percent=Math.max(percent,update.percent*.45);
+            self.postMessage({progress:{detail:update.detail,percent}});
+          };
+          const geometry=await buildModel(engine,source.state,source.settings,restoringProgress,
+            {colorMesh:false,platesOnly:true,input:await modelInputFor(source)});
+          replacePlates(payload.plateKey,geometry);
+        }
+        result=await exportTiledModel(engine,payload.model,payload.format,payload.layout,savedPlates.geometry,
+          update=>self.postMessage({progress:{...update,percent:restoring?45+.55*update.percent:update.percent}}));
+      }else{
+        const {exportModel}=await import('./model-export.js');result=await exportModel(payload.model,payload.format);
+      }
     }
     else throw new Error('Unknown operation.');
     const transfers=[];

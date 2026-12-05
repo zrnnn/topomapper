@@ -27,6 +27,7 @@ export function printedLineWidth(record, layer, detail, percent) {
   const metres=record.widthMetres || (street?roadMetres[record.roadClass]||5:riverMetres[record.waterway]||8);
   const scale=percent/100;
   const width=metres/detail.metresPerMm*scale;
+  if(width<.1-1e-9)return 0;
   const minor=street && isMinorRoad(record.roadClass);
   if(minor && detail.generalized && width<MIN_PRINT_WIDTH_MM)return 0;
   // Keep the main routes distinguishable even on a city print where the
