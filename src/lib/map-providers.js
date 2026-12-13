@@ -45,3 +45,19 @@ export function localMirror({sw,ne}){
 export function isRegionalMirror(url){
   return ['ovp.dresel.systems','overpass.osm.lat','overpass.maprva.org'].includes(new URL(url).hostname);
 }
+
+// Equivalent hosts for the same elevation tiles. The S3 virtual-host name
+// serves the same bucket; VersaTiles mirrors Mapterhorn byte for byte.
+// The first entry is the canonical address used as the cache identity.
+export const TERRAIN_MIRRORS={
+  terrarium:['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png',
+    'https://elevation-tiles-prod.s3.amazonaws.com/terrarium/{z}/{x}/{y}.png'],
+  mapterhorn:['https://tiles.mapterhorn.com/{z}/{x}/{y}.webp',
+    'https://tiles.versatiles.org/tiles/elevation-raster/{z}/{x}/{y}']
+};
+// Small metadata documents that show whether a tile host answers. S3 has no
+// small public document, so its aliases are ranked from real tile timings.
+export const TERRAIN_PROBES={
+  mapterhorn:['https://tiles.mapterhorn.com/tilejson.json','https://tiles.versatiles.org/tiles/elevation-raster/tiles.json']
+};
+export const tileAddress=(template,z,x,y)=>template.replaceAll('{z}',z).replaceAll('{x}',x).replaceAll('{y}',y);

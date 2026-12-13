@@ -1,5 +1,4 @@
 <script>
-  import { onMount } from 'svelte';
   import { base } from '$app/paths';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import BookOpen from '@lucide/svelte/icons/book-open';
@@ -10,8 +9,6 @@
   import { faq } from './faq.js';
 
   const art = base + '/illustrations/svg/';
-  let embedded=false;
-  onMount(()=>{ embedded=window.self!==window.top; });
   const chapters = [
     ['make', 'Make a map'], ['bambu', 'Print with Bambu Studio'],
     ['paper', 'Paper, laser & pen'], ['help', 'Frequently asked questions']
@@ -25,10 +22,10 @@
 </svelte:head>
 
 <div class="guide">
-  {#if !embedded}<header class="masthead">
+  <header class="masthead standalone-only">
     <a class="wordmark" href={base + '/'}><img src={base+'/wordmark.svg'} width="417" height="96" alt="Topomapper" /></a>
     <a class="editor-link" href={base + '/'}>Map editor <ArrowRight size={17} aria-hidden="true" /></a>
-  </header>{/if}
+  </header>
 
   <main>
     <div class="guide-cover">
@@ -120,10 +117,13 @@
     </section>
   </main>
 
-  <footer><span>Topomapper user guide · <a href={base + '/terms.txt'} target="_blank" rel="noopener">Noncommercial use terms</a></span>{#if !embedded}<a href={base + '/'}>Open the map editor <span aria-hidden="true">→</span></a>{/if}</footer>
+  <footer><span>Topomapper user guide · <a href={base + '/terms.txt'} target="_blank" rel="noopener">Noncommercial use terms</a></span><a class="standalone-only" href={base + '/'}>Open the map editor <span aria-hidden="true">→</span></a></footer>
 </div>
 
 <style>
+  /* The guide is prerendered without client scripts. The editor marks the
+     document it embeds in its dialog, so the links back to it are hidden. */
+  :global(html.embedded) .standalone-only { display:none; }
   :global(body:has(.guide)) { display:block; height:auto; overflow:visible; }
   .guide { max-width:1100px; margin:0 auto; padding:0 clamp(20px,5vw,68px); font:400 1rem/1.6 var(--font-body); }
   .guide a { text-decoration-thickness:1px; }

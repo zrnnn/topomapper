@@ -1,6 +1,21 @@
 import {EXPORT_NOTICE} from './export-origin.js';
 import {DxfWriter, Units, LWPolylineFlags, TextHorizontalAlignment, point2d, point3d} from '@tarikjabiri/dxf';
 
+// Layer colors may arrive as #rgb, #rrggbb or rgb() strings from the editor.
+// DXF group 420 needs a 24-bit integer; omit it rather than write NaN.
+export function dxfTrueColor(color) {
+  const value = String(color ?? '').trim();
+  let match = value.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (match) {
+    const hex = match[1].length === 3 ? [...match[1]].map(c => c + c).join('') : match[1];
+    return parseInt(hex, 16);
+  }
+  match = value.match(/^rgba?\(\s*(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)/i);
+  if (!match) return null;
+  const [r, g, b] = match.slice(1, 4).map(n => Math.max(0, Math.min(255, Math.round(Number(n)))));
+  return (r << 16) | (g << 8) | b;
+}
+
 export function createMapDrawing(heightMm,originX=0,originY=0) {
   const drawing = new DxfWriter();
   drawing.setUnits(Units.Millimeters);
@@ -9,7 +24,8 @@ export function createMapDrawing(heightMm,originX=0,originY=0) {
   function layer(name, color) {
     if (!layers.has(name)) {
       const record = drawing.addLayer(name, 7, 'Continuous');
-      record.trueColor = parseInt(color.slice(1), 16);
+      const value = dxfTrueColor(color);
+      if (value !== null) record.trueColor = value;
       layers.add(name);
     }
     return name;
@@ -34,7 +50,7 @@ export function createMapDrawing(heightMm,originX=0,originY=0) {
   }
   return {writePolyline, writeText, hasGeometry:()=>layers.size>0, serialize: () => drawing.stringify().replace('2\nHEADER\n', `2\nHEADER\n999\n${EXPORT_NOTICE}\n`)};
 }
-export function writeDrawingDxf(drawing,{height,frame,contours,styles,labels,tile}){
+export function writeDrawingDxf(drawing,{height,frame,contours,styles,labels,tile,route}){
   const {writePolyline,writeText,serialize,hasGeometry}=createMapDrawing(tile?.height??height,tile?.x,tile?.y);
   const water=styles.waterAreas,waterVisible=water.enabled&&(water.opacity??100)>0;
   const contourLines=waterVisible?drawing.contoursOutsideWater??drawing.contours:drawing.contours;
@@ -58,6 +74,7 @@ export function writeDrawingDxf(drawing,{height,frame,contours,styles,labels,til
   if(styles.roads.enabled)for(const line of drawing.roads){
     writePolyline('ROADS_'+String(line.roadClass||'road').toUpperCase(),line.points,styles.roads.color);
   }
+  if(route?.lines)for(const line of route.lines)writePolyline('ROUTE',line,route.color);
   for(const {name,x,y,size} of labels)writeText('LABELS',name,x,y,size,styles.labels.color);
   const frameOnly=!hasGeometry();
   if(frame){

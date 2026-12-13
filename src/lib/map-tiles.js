@@ -3,6 +3,41 @@ import {mapFailure} from './data-budget.js';
 
 // Sequential requests respect public service capacity. Keep a resumable checkpoint
 // for the current selection, rather than redownloading completed tiles on retry.
+const integerDigits=n=>{let d=1;for(n=Math.abs(n);n>=10;n/=10)d++;return d;};
+
+// Approximate JSON text length without serializing. Map coordinates carry at
+// most seven decimals, so fractions count as eight characters. The result stays
+// within a few percent above JSON.stringify(value).length.
+export function jsonLength(value){
+  switch(typeof value){
+    case 'string':{
+      // Quotes, backslashes and control characters grow when escaped.
+      let n=value.length+2;
+      if(n<200)for(let i=0;i<value.length;i++){const c=value.charCodeAt(i);if(c===34||c===92)n++;else if(c<32)n+=5;}
+      return n;
+    }
+    case 'number':return Number.isFinite(value)?(value<0)+integerDigits(Math.trunc(value))+(Number.isInteger(value)?0:8):4;
+    case 'boolean':return value?4:5;
+    case 'object':{
+      if(value===null)return 4;
+      let size=1;
+      if(Array.isArray(value)){
+        for(let i=0;i<value.length;i++)size+=(value[i]===undefined||typeof value[i]==='function'?4:jsonLength(value[i]))+1;
+        return size+!value.length;
+      }
+      let empty=true;
+      for(const key in value){
+        if(!Object.hasOwn(value,key))continue;
+        const item=value[key];
+        if(item===undefined||typeof item==='function')continue;
+        size+=key.length+4+jsonLength(item);empty=false;
+      }
+      return size+empty;
+    }
+    default:return 0;
+  }
+}
+
 export function createMapTileSession(bounds,{tileAreaKm2=9,minSide=1}={}) {
   const {sw,ne}=bounds;
   // Size for the widest latitude in the selection so edge tiles also fit.
@@ -49,7 +84,7 @@ export async function loadMapTiles(session,{request,signal,progress=()=>{},concu
     const fresh=new Map();let bytes=0;
     for(const element of data.elements){
       const key=`${element.type}/${element.id}`;
-      if(!session.elements.has(key)&&!fresh.has(key)){fresh.set(key,element);bytes+=JSON.stringify(element).length*2;}
+      if(!session.elements.has(key)&&!fresh.has(key)){fresh.set(key,element);bytes+=jsonLength(element)*2;}
     }
     if(session.bytes+bytes>64*1024*1024){
       session.pending.unshift(tile);

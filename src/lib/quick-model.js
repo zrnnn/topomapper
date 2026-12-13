@@ -1,9 +1,13 @@
-import {modelInput,validateModelSettings,terrainReliefHeight,surfaceSections,layerBuilder,buildingMeshOptions,modelColor,MODEL_LAYERS,MATERIAL_INLAY_MM,BOTTOM_SKIN_MM} from './model.js';
+import {modelInput,validateModelSettings,terrainReliefHeight,surfaceSections,layerBuilder,drapeSection,buildingMeshOptions,modelColor,MODEL_LAYERS,MATERIAL_INLAY_MM,BOTTOM_SKIN_MM} from './model.js';
 import {modelTerrain} from './water-surface.js';
-import {manifoldMesh} from './mesh.js';
+import {tryManifoldMesh} from './mesh.js';
 import {buildingMeshes,hillsideRoofs,MIN_ROOF_RISE_MM} from './building-mesh.js';
 import {roadPoints} from './road-style.js';
 import {previewBuffers} from './preview-buffers.js';
+
+// The quick preview follows the chosen mesh quality up to the standard print
+// grid. Ultra detail stays reserved for the prepared printable model.
+const QUICK_PREVIEW_RESOLUTION=160;
 
 const MAX_PREVIEW_TRIANGLES=250000;
 const layerKeys=Object.keys(MODEL_LAYERS);
@@ -116,19 +120,19 @@ export function buildQuickModel(engine,state,settings,input,{displayOnly=false}=
       mesh.faceLayers.push(faceLayer);
     }
   };
-  const linePoints=[...input.roads,...input.rivers].reduce((sum,line)=>sum+roadPoints(line).length,0);
+  const linePoints=[...input.roads,...input.rivers,...(input.route??[])].reduce((sum,line)=>sum+roadPoints(line).length,0);
   const joinSegments=linePoints>12000?5:undefined;
   const owned=[],keep=object=>{owned.push(object);return object;};
   const footprintIssues={repaired:0,skipped:input.clippedFootprintIssues};
   let surface,modeledRelief,buildings;
   const drawn=new Set();
   try{
-    const terrain=modelTerrain(engine,input,settings,{resolution:Math.min(settings.resolution,80),targetHeight:reliefHeight},keep);
+    const terrain=modelTerrain(engine,input,settings,{resolution:Math.min(settings.resolution,QUICK_PREVIEW_RESOLUTION),targetHeight:reliefHeight},keep);
     surface=terrain.surface;modeledRelief=terrain.reliefHeight;bottomZ=terrain.bottomZ;
     buildings=settings.buildings?[...buildingMeshes(s,input.buildings,{...buildingMeshOptions(s,settings,surface,input.nearbyHeights),engine,issues:footprintIssues})]:[];
     const sloped=buildings.filter(b=>b.followsSlope);
     if(sloped.length){
-      const solids=sloped.map(b=>keep(manifoldMesh(engine,b.mesh)));
+      const solids=sloped.map(b=>tryManifoldMesh(engine,b.mesh)).filter(Boolean).map(keep);
       const skin=keep(hillsideRoofs(engine,solids,terrain,MIN_ROOF_RISE_MM));
       const roofs=keep(engine.Manifold.union([...solids,skin]));
       // Remove buried walls before displaying this batch as one roof surface.
@@ -144,8 +148,8 @@ export function buildQuickModel(engine,state,settings,input,{displayOnly=false}=
     for(const {section,riseMm,key} of sections){
       // Draw the flush water together with the terrain below.
       if(key==='water')continue;
-      const solid=drape(section,riseMm,key);
-      if(solid.status()!=='NoError')throw new Error('A map layer could not follow the terrain. Try a smaller area or turn the layer off.');
+      const solid=drapeSection(drape,section,riseMm,key,keep)?.solid;
+      if(!solid)throw new Error('A map layer could not follow the terrain. Try a smaller area or turn the layer off.');
       add(solidMesh(keep(solid.simplify(.005)),'exposed'),key);
     }
     const wet=sections.find(layer=>layer.key==='water')?.section;
@@ -181,7 +185,7 @@ export function buildQuickModel(engine,state,settings,input,{displayOnly=false}=
     }
     add(building,'buildings');
   }
-  const counts=Object.fromEntries(['roads','water','green','rivers'].map(key=>[key,input[key].length]));
+  const counts=Object.fromEntries(['roads','water','green','rivers','route'].map(key=>[key,input[key]?.length??0]));
   const meshSpacing=Math.max(surface.stepX,surface.stepY);
   if(display)flush();
   return {...(display?{display:display.finish()}:{mesh}),width:s.wMm,height:s.hMm,reliefHeight:modeledRelief,totalHeight,meshSpacing,triangles,counts:{buildings:drawn.size,...counts},

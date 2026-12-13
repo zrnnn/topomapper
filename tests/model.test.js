@@ -534,11 +534,16 @@ test('City roofs keep distinct printable heights in the preview and downloaded 3
   const colors=preview.t.filter((_,i)=>preview.colors[i]==='#DDA95E').flat().map(i=>preview.v[i]);
   const measured=tops(parts.get('Buildings').v);
   tops(colors).forEach((z,i)=>assert.ok(Math.abs(z-measured[i])<1e-5));
-  assert.deepEqual(measured.slice(0,3),[2.5,2.5,2.5]);
-  assert.ok(Math.abs(measured[3]-settings.base-400*terrainReliefHeight(area)/state.terrainData.delta)<1e-5);
-  const inferred=measured.slice(heights.length);
-  assert.ok(inferred.every(z=>z>=settings.base+.5&&z<=settings.base+.53));
-  assert.ok(Math.max(...inferred)-Math.min(...inferred)>.01);
+  // At this regional scale true heights fall below the minimum rise. Low
+  // roofs are lifted to legibility, towers are compressed by the square root.
+  const rise=measured.map(z=>z-settings.base);
+  const typical=1.2;
+  assert.ok(rise[0]>=.5&&rise[1]>rise[0]&&rise[2]>rise[1]&&rise[3]>rise[2]);
+  heights.forEach((h,i)=>assert.ok(Math.abs(rise[i]-Math.max(.5,typical*Math.sqrt(h/settings.fallbackHeight)))<1e-4));
+  assert.ok(rise[3]<rise[0]*10);
+  const inferred=rise.slice(heights.length);
+  assert.ok(inferred.every(z=>z>=typical*Math.sqrt(.5)-1e-6&&z<=typical*Math.sqrt(1.5)+1e-6));
+  assert.ok(Math.max(...inferred)-Math.min(...inferred)>.2);
 
 });
 
@@ -810,4 +815,48 @@ test('A multipart vector row keeps its main roof and groups printable neighbors 
   const input=osmData=>modelInput({...state,osmData},{...defaultModel(),width:100});
   assert.equal(input({buildings:[row,b]}).buildingStats.groupedFootprints,2);
   assert.equal(input({buildings:[row,b],roadLines:[[[1.91,2],[1.91,4]]]}).buildings.length,1);
+});
+
+test('Short street connectors between printed streets are kept, isolated ones are not',async()=>{
+  const {bridgeStreetGaps}=await import('../src/lib/model.js');
+  const main=[{line:{points:[[0,0],[10,0]]},widthMm:.6},{line:{points:[[13,0],[30,0]]},widthMm:.5}];
+  const connector={line:{points:[[10,0],[11.5,0],[13,0]],roadClass:'service'},widthMm:0};
+  const spur={line:{points:[[10,0],[10,5]],roadClass:'service'},widthMm:0};
+  const tunnel={line:{points:[[30,0],[60,0],[90,0]],underground:true},widthMm:0};
+  const kept=[...main],dropped=[connector,spur,tunnel];
+  bridgeStreetGaps(kept,dropped,1);
+  assert.equal(kept.length,3);
+  assert.equal(kept[2].line,connector.line);assert.equal(kept[2].widthMm,.5);
+  assert.deepEqual(dropped,[spur,tunnel]);
+  // Chains of short pieces close the gap as a whole.
+  const ends=[{line:{points:[[0,0],[10,0]]},widthMm:.6},{line:{points:[[16,0],[30,0]]},widthMm:.5}];
+  const chain=[[[10,0],[12,0]],[[12,0],[14,0]],[[14,0],[16,0]]].map(points=>({line:{points},widthMm:0}));
+  const keptChain=[...ends],droppedChain=[...chain];
+  bridgeStreetGaps(keptChain,droppedChain,1);
+  assert.equal(keptChain.length,5);assert.equal(droppedChain.length,0);
+  assert.ok(keptChain.slice(2).every(entry=>entry.widthMm===.5));
+  // Side alleys between two parallel streets meet them mid-way and stay off.
+  const streets=[{line:{points:[[0,0],[50,0]]},widthMm:.6},{line:{points:[[0,5],[50,5]]},widthMm:.6}];
+  const alleys=[10,20,30].map(x=>({line:{points:[[x,0],[x,5]]},widthMm:0}));
+  const loop={line:{points:[[0,0],[2,2],[0,0]]},widthMm:0};
+  const keptStreets=[...streets],droppedAlleys=[...alleys,loop];
+  bridgeStreetGaps(keptStreets,droppedAlleys,1);
+  assert.equal(keptStreets.length,2);assert.equal(droppedAlleys.length,4);
+});
+
+test('A loaded route prints as its own colored part above the streets',async()=>{
+  const route={lines:[[[.002,.001],[.005,.006],[.008,.009]]]};
+  const area={...state,route,osmData:{...state.osmData,roadLines:[{points:[[5,40],[95,40]],roadClass:'primary',scale:1.45}]}};
+  const settings={...defaultModel(),width:100,resolution:40,route:true,buildings:false};
+  const input=modelInput(area,settings);
+  assert.equal(input.route.length,1);
+  assert.ok(input.route[0].widthMm>=1.2-1e-9);
+  const parts=await readParts(engine,await buildModel(engine,area,settings));
+  assert.ok(parts.has('Route'));
+  assert.ok(parts.get('Route').volume()>0);
+  const {buildQuickModel}=await import('../src/lib/quick-model.js');
+  const quick=buildQuickModel(engine,area,settings,input);
+  assert.equal(quick.counts?.route??quick.summary?.counts?.route,1);
+  const none=modelInput(area,{...settings,route:false});
+  assert.equal(none.route.length,0);
 });

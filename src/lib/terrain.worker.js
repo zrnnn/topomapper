@@ -144,5 +144,9 @@ self.onmessage=async({data:{type,payload}})=>{
     if(type==='model')result=packPrintableMeshes(result,transfers);
     if(type==='terrain')transfers.push(result.h.buffer);
     self.postMessage({result},transfers);
-  } catch(error) { self.postMessage({error:error.message}); }
+  } catch(error) {
+    // WASM and library code can throw values without a message. An empty
+    // error would otherwise reach the client as a successful empty result.
+    self.postMessage({error:error?.message||(error!=null&&String(error))||'The background task failed.'});
+  }
 };

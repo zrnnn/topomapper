@@ -67,6 +67,11 @@ function indexIncidentFaces(triangles,vertexCount){
   return {offsets,indices};
 }
 
+const MIN_REPAIRS=2400,REPAIRS_PER_FACE=.05,MAX_REPAIRS=250000,REPAIR_BUDGET_MS=15000;
+const now=()=>globalThis.performance?.now()??Date.now();
+
+// Returns the repaired mesh. unrepairedFaces counts zero-area faces still
+// present in the result (precisionWarning is then set as well).
 export function repairMeshSeams(mesh,{stl=false}={}){
   const {v,t,colors}=mesh;
   const positions=fileMeshPositions(mesh,{basePlane:stl});
@@ -83,7 +88,7 @@ export function repairMeshSeams(mesh,{stl=false}={}){
   const pending=[];
   for(let i=0;i<t.length;i++)if(collapsed(t[i]))pending.push(i);
   const contacts=stl?coincidentEdges(positions,t):[];
-  if(!pending.length&&!contacts.length)return mesh;
+  if(!pending.length&&!contacts.length)return mesh.unrepairedFaces?{...mesh,unrepairedFaces:0}:mesh;
   const {offsets,indices}=indexIncidentFaces(t,v.length);
   const incident=new Map();
   const faces=t.slice();
@@ -205,8 +210,13 @@ export function repairMeshSeams(mesh,{stl=false}={}){
     setFace(index,null);setFace(other,null);
     return true;
   }
-  const maxRepairs=Math.min(2400,20*pending.length+20);
+  // Repairs can queue new collapsed faces. Bound the work by the initial
+  // defect count, scaled to the mesh size, and by wall time. Faces left over
+  // stay in the mesh and are counted in unrepairedFaces.
+  const maxRepairs=Math.min(20*pending.length+20,Math.max(MIN_REPAIRS,Math.ceil(t.length*REPAIRS_PER_FACE)),MAX_REPAIRS);
+  const deadline=now()+REPAIR_BUDGET_MS;
   for(let i=0;i<pending.length&&i<maxRepairs;i++){
+    if((i&255)===255&&now()>deadline)break;
     const index=pending[i],face=faces[index];
     if(!face||!collapsed(face))continue;
     if(removeCollapsedShell(index,face))continue;
@@ -233,14 +243,15 @@ export function repairMeshSeams(mesh,{stl=false}={}){
     precisionWarning=remaining.length>0;
   }
   const vertices=[],triangles=[],palette=[],ids=new Int32Array(v.length).fill(-1);
+  let unrepairedFaces=0;
   faces.forEach((face,i)=>{
     if(!face)return;
-    precisionWarning ||= collapsed(face);
+    if(collapsed(face)){precisionWarning=true;unrepairedFaces++;}
     triangles.push(face.map(id=>{
       if(ids[id]===-1)ids[id]=vertices.push(moved.get(id)??v[id])-1;
       return ids[id];
     }));
     if(colors)palette.push(colors[i]);
   });
-  return {...mesh,v:vertices,t:triangles,colors:colors?palette:undefined,precisionWarning};
+  return {...mesh,v:vertices,t:triangles,colors:colors?palette:undefined,precisionWarning,unrepairedFaces};
 }

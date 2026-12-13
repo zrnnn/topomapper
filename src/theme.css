@@ -468,3 +468,13 @@ input[type=range]::-moz-range-progress,input[type=range]::-moz-range-thumb { bac
 #tileOptions{padding:.75rem;border:1px solid var(--border,#d8d1c4);border-radius:.7rem;margin-bottom:.75rem}
 #tileOptions > .ui-label{margin-top:.7rem}
 #tileSummary{margin-top:.65rem}
+
+/* Phones and small touch tablets have tight canvas and memory limits. */
+.device-notice { display:none; font-size:12px; line-height:1.5; color:var(--color-text-sec); }
+@media (pointer: coarse) and (max-width: 1024px) { .device-notice { display:block; } }
+.workspace-activity .activity-hint { margin:4px 0 0; font-size:12px; line-height:1.5; color:var(--color-text-sec); }
+.route-file { display:inline-flex; align-items:center; gap:8px; cursor:pointer; margin:6px 0; }
+.route-file input[type=file] { position:absolute; width:1px; height:1px; opacity:0; }
+.route-file:focus-within { outline:2px solid var(--color-focus, #2f6f62); outline-offset:2px; }
+.route-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+.route-samples { margin-top:10px; }

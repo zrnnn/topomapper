@@ -46,7 +46,7 @@ async function loadSvgImage(svg,signal){
   }
 }
 
-export async function renderPrintPng({artwork,bitmap,width,height,state,background,layered,alpha,blend},
+export async function renderPrintPng({artwork,bitmap,width,height,state,background,layered,alpha,blend,reliefEdge=1600},
     {signal,pause}={}){
   signal?.throwIfAborted();
   const makeCanvas=(w,h)=>{
@@ -62,7 +62,7 @@ export async function renderPrintPng({artwork,bitmap,width,height,state,backgrou
   ctx.fillRect(0,0,width,height);
   if(!layered)clipCanvasToShape(ctx,width,height);
   else if(alpha){
-    const scale=Math.min(1,1600/Math.max(width,height));
+    const scale=Math.min(1,reliefEdge/Math.max(width,height));
     const w=Math.max(1,Math.round(width*scale)),h=Math.max(1,Math.round(height*scale));
     const {renderReliefPixels}=await import('./relief-raster.js');
     const pixels=await renderReliefPixels(state,{width:w,height:h,alpha,pause});

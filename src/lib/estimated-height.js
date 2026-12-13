@@ -58,13 +58,31 @@ export function neighborhoodHeights(buildings,metresPerMm){
   };
 }
 
+// At regional scale a true-scale house is far below the 0.5 mm minimum rise,
+// so every roof would print at the same minimum. Lift a typical building to
+// LEGIBLE_TYPICAL_MM and compress the rest with the square root of their
+// height ratio: order is kept, small differences stay visible and towers
+// never exceed max(true scale, the compressed height). At city scale, where
+// a typical building is already legible, true scale applies unchanged.
+export const LEGIBLE_TYPICAL_MM=1.2;
+export function legibleRiseMm(trueMm,typicalTrueMm,scale=1){
+  const target=LEGIBLE_TYPICAL_MM*scale;
+  if(!(trueMm>0)||!(typicalTrueMm>0)||typicalTrueMm>=target)return trueMm;
+  // Above typical, towers compress with a square root. Below typical the
+  // exponent eases from 1 at the threshold to .5, so a small change in print
+  // width never makes low buildings jump.
+  const ratio=trueMm/typicalTrueMm;
+  const power=ratio<1?1-.5*Math.min(1,target/typicalTrueMm-1):.5;
+  return Math.max(trueMm,target*ratio**power);
+}
+
 export function buildingRiseMm(building,metresPerMm,fallback,minimum,{scale=1,variation=100,nearby,polygon}={}){
   if(hasHeightEvidence(building.height)){
-    return Math.max(minimum,scale*building.height.metres/metresPerMm);
+    return Math.max(minimum,legibleRiseMm(scale*building.height.metres/metresPerMm,scale*fallback/metresPerMm,scale));
   }
 
   const typical=scale*fallback/metresPerMm;
-  if(!variation)return Math.max(minimum,typical);
+  if(!variation)return Math.max(minimum,legibleRiseMm(typical,typical,scale));
   const area=polygon?footprintArea(polygon):building.footprint??building.polygons.reduce((sum,p)=>sum+footprintArea(p),0);
   const areaM2=area*metresPerMm**2/Math.max(1,building.members??1);
   const neighborhood=building.detailSource==='census'||building.detailSource==='urban';
@@ -83,5 +101,5 @@ export function buildingRiseMm(building,metresPerMm,fallback,minimum,{scale=1,va
   const factor=1+.5*(variation/100)*weight;
   // Below print scale keep a small, bounded relief difference between roofs.
   const floor=minimum+(variation/100)*(.5+.5*weight)*Math.min(.08,typical/2);
-  return Math.max(floor,typical*factor);
+  return Math.max(floor,legibleRiseMm(typical*factor,typical,scale));
 }

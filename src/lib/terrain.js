@@ -2,6 +2,9 @@
 import {batchProgress} from './operation-status.js';
 import {cachedBytes,cacheBytes} from './data-cache.js';
 import {readBounded,downloadDetail,downloadLedger,TERRAIN_TRANSFER_LIMIT} from './data-budget.js';
+import {TERRAIN_MIRRORS,tileAddress} from './map-providers.js';
+import {retryAfterMs,adaptiveLimit} from './request-retry.js';
+import {rankProviders} from './provider-probe.js';
 export const latitudeY = lat => (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2;
 export const yLatitude = y => Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 180 / Math.PI;
 export function validateBounds({sw, ne}) {
@@ -23,12 +26,38 @@ export function normalizeTerrain(heights, rows, cols, source) {
   }
   return { rows, cols, min, max, delta:max-min, h:Float32Array.from(heights,v=>v-min), source };
 }
-async function request(url, options={}) {
+async function request(url, options={}, fetchImpl=fetch) {
   const timeout=AbortSignal.timeout(25000);
   const signal=options.signal?AbortSignal.any([options.signal,timeout]):timeout;
-  const response=await fetch(url,{...options,signal});
-  if(!response.ok) throw new Error(`${new URL(url).hostname}: elevation service returned HTTP ${response.status}${[429,406].includes(response.status)?' · API rate limit exceeded':''}.`);
+  const response=await fetchImpl(url,{...options,signal});
+  if(!response.ok){
+    void response.body?.cancel?.().catch(()=>{});
+    throw Object.assign(new Error(`${new URL(url).hostname}: elevation service returned HTTP ${response.status}${[429,406].includes(response.status)?' · API rate limit exceeded':''}.`),
+      {status:response.status,retryMs:retryAfterMs(response)});
+  }
   return response;
+}
+// Per-host state survives between frames in the same worker: a mirror that
+// throttled or failed is avoided during its cooldown, and timings steer new
+// tiles to whichever equivalent host currently answers faster. Each host has
+// its own lane cap, so failover never piles every lane onto one mirror.
+const tileHosts=new Map();
+export const TERRAIN_HOST_LANES=4;
+const hostState=host=>{
+  if(!tileHosts.has(host))tileHosts.set(host,{latency:null,until:0,status:0,
+    lanes:adaptiveLimit({min:1,max:TERRAIN_HOST_LANES,initial:TERRAIN_HOST_LANES,throttled:error=>error.status===429||error.status>=500||
+      (!error.status&&!['AbortError','DataLimitError'].includes(error.name))})});
+  return tileHosts.get(host);
+};
+function chooseMirror(mirrors,tried){
+  const now=Date.now();
+  const options=mirrors.map((template,index)=>({template,index,host:new URL(tileAddress(template,0,0,0)).hostname}))
+    .filter(option=>!tried.has(option.template));
+  const expected=({index,host})=>hostState(host).latency??(index?Infinity:0);
+  const full=host=>hostState(host).lanes.active>=hostState(host).lanes.limit;
+  options.sort((a,b)=>Number(hostState(a.host).until>now)-Number(hostState(b.host).until>now)||
+    Number(full(a.host))-Number(full(b.host))||expected(a)-expected(b)||a.index-b.index);
+  return options[0];
 }
 async function decodeImage(blob,tileSize=256) {
   const bitmap=await createImageBitmap(blob, {colorSpaceConversion:'none', premultiplyAlpha:'none'});
@@ -39,7 +68,8 @@ async function decodeImage(blob,tileSize=256) {
     return ctx.getImageData(0,0,tileSize,tileSize).data;
   } finally { bitmap.close(); }
 }
-export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress=()=>{},budget,tileSize=256,maxZoom=15,source='Mapzen terrain',tileUrl=(z,x,y)=>`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`}={}) {
+export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress=()=>{},budget,tileSize=256,maxZoom=15,source='Mapzen terrain',
+  mirrors=TERRAIN_MIRRORS.terrarium,canonical=mirrors[0],rank=null,fetchImpl=fetch,decode=decodeImage}={}) {
   validateBounds(bounds);
   const {sw,ne}=bounds, north=latitudeY(ne.lat), south=latitudeY(sw.lat);
   const west=(sw.lng+180)/360, east=(ne.lng+180)/360;
@@ -70,29 +100,71 @@ export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress
   const report=detail=>progress({phase:'terrain',title:'Elevation tiles',detail,
     ...batchProgress(done,jobs.length,performance.now()-started)});
   report(`Requesting ${jobs.length} elevation ${jobs.length===1?'tile':'tiles'}…`);
+  let ranked=null;
+  async function download(z,x,y,detail){
+    // Ranking costs a request, so it waits until a tile is not in the cache.
+    const order=rank?await (ranked??=rank(signal).catch(()=>mirrors)):mirrors;
+    signal.throwIfAborted();
+    const tried=new Set(),errors=[];
+    for(;;){
+      const mirror=chooseMirror(order,tried);
+      // A real HTTP status explains the failure better than a later pause note.
+      if(!mirror)throw errors.find(error=>error.status)??errors.at(-1);
+      tried.add(mirror.template);
+      const url=tileAddress(mirror.template,z,x,y),state=hostState(mirror.host);
+      // Paused hosts sort last, so reaching one means every alternative was
+      // tried or paused too. Only a rate limit forbids asking it anyway; an
+      // outage pause must not turn a recovered network into a fallback grid.
+      if(state.until>Date.now()&&state.status===429){
+        errors.push(new Error(`${mirror.host}: elevation service paused · retry in ${Math.ceil((state.until-Date.now())/1000)} s`));
+        continue;
+      }
+      try{
+        const bytes=await state.lanes.run(async()=>{
+          const started=performance.now();
+          detail(`Connecting to ${mirror.host} · terrain tiles`);
+          const bytes=await readBounded(await request(url,{signal,credentials:'omit'},fetchImpl),{signal,budget,maxBytes:2*1024*1024,
+            onProgress:p=>detail(downloadDetail(url,p)+` · ${done}/${jobs.length} terrain tiles ready`)});
+          const elapsed=performance.now()-started;
+          state.latency=state.latency==null?elapsed:state.latency*.7+elapsed*.3;
+          return bytes;
+        },signal);
+        state.until=0;
+        return bytes;
+      }catch(error){
+        signal.throwIfAborted();
+        // A size limit applies to every mirror of the same tile.
+        if(error.name==='DataLimitError')throw error;
+        const wait=error.status===429?Math.max(30000,error.retryMs??0):error.status>=500||!error.status?Math.max(10000,error.retryMs??0):0;
+        if(wait&&Date.now()+wait>state.until)Object.assign(state,{until:Date.now()+wait,status:error.status??0});
+        errors.push(error.status?error:new Error(`${mirror.host}: elevation service unreachable`));
+        if(mirrors.length>1)detail(`${errors.at(-1).message} · trying an equivalent terrain mirror`);
+      }
+    }
+  }
   const getTile=fetchTile || (async (z,x,y)=>{
-    const url=tileUrl(z,x,y);
+    // Mirrors serve identical bytes, so the canonical address is the cache identity.
     // The previous cache could include images with unusable elevation samples.
-    const key='terrain-image-v3:'+url;
+    const key='terrain-image-v3:'+tileAddress(canonical,z,x,y);
     let bytes=await cachedBytes(key);
     signal.throwIfAborted();
     const detail=text=>{if(!signal.aborted)report(text);};
     const cached=!!bytes;
-    if(!cached){
-      detail(`Connecting to ${new URL(url).hostname} · terrain tiles`);
-      bytes=await readBounded(await request(url,{signal}),{signal,budget,maxBytes:2*1024*1024,
-        onProgress:p=>detail(downloadDetail(url,p)+` · ${done}/${jobs.length} terrain tiles ready`)});
-    } else detail(`Using cached terrain · ${done}/${jobs.length} tiles ready`);
+    if(!cached)bytes=await download(z,x,y,detail);
+    else detail(`Using cached terrain · ${done}/${jobs.length} tiles ready`);
     detail(`Decoding terrain tile · ${done}/${jobs.length} tiles ready`);
-    const pixels=await decodeImage(new Blob([bytes],{type:tileSize===512?'image/webp':'image/png'}),tileSize);
+    const pixels=await decode(new Blob([bytes],{type:tileSize===512?'image/webp':'image/png'}),tileSize);
     if(!cached && candidateBytes+bytes.byteLength<=16*1024*1024){
       cacheCandidates.push({key,bytes});
       candidateBytes+=bytes.byteLength;
     }
     return pixels;
   });
+  // Each extra mirror adds two lanes, so the primary keeps most of the work
+  // until it is busy or slower than its mirror. Per-host caps still apply.
+  const lanes=fetchTile?4:Math.min(TERRAIN_HOST_LANES+2*(mirrors.length-1),8);
   try{
-    await Promise.all(Array.from({length:Math.min(4,jobs.length)},async()=>{
+    await Promise.all(Array.from({length:Math.min(lanes,jobs.length)},async()=>{
       while(cursor<jobs.length) {
         const {x,y}=jobs[cursor++];
         const pixels=await getTile(zoom,x,y);
@@ -126,7 +198,13 @@ export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress
   for(const {key,bytes} of cacheCandidates)void cacheBytes(key,bytes);
   return terrain;
 }
-export const loadMapterhorn=(bounds,options={})=>loadTiles(bounds,{...options,tileSize:512,maxZoom:12,source:'Mapterhorn terrain',tileUrl:(z,x,y)=>`https://tiles.mapterhorn.com/${z}/${x}/${y}.webp`});
+export function loadMapterhorn(bounds,options={}){
+  // Only reached after the primary source failed; one small metadata check per
+  // ten minutes picks the faster of two identical hosts. The first answer is
+  // enough, and a frame served from the cache sends no check at all.
+  const rank=signal=>rankProviders('mapterhorn',{fetchImpl:options.fetchImpl,signal,enough:1});
+  return loadTiles(bounds,{mirrors:TERRAIN_MIRRORS.mapterhorn,rank,...options,canonical:TERRAIN_MIRRORS.mapterhorn[0],tileSize:512,maxZoom:12,source:'Mapterhorn terrain'});
+}
 export async function loadLookup(bounds, {progress=()=>{}, fetchBatch,budget}={}) {
   validateBounds(bounds);
   const rows=64,cols=64,locations=[],heights=[];

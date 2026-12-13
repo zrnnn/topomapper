@@ -68,7 +68,8 @@ function mappedPyramid(engine,prism,{base,fraction},top,rise){
   const pyramid=engine.Manifold.hull([...corners,apex]);
   let outline,clipped;
   try{
-    outline=manifoldMesh(engine,prism);
+    try{outline=manifoldMesh(engine,prism);}
+    catch(error){if(error?.name==='ManifoldError')throw new TriangulationError('Pyramid footprint is not closed.');throw error;}
     clipped=pyramid.intersect(outline);
     if(clipped.status()!=='NoError'||clipped.isEmpty())throw new TriangulationError('Pyramid footprint collapsed.');
     const {numProp,vertProperties,triVerts}=clipped.getMesh();

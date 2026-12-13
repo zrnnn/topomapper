@@ -1,5 +1,6 @@
 import {MAX_MODEL_LINE_POINTS,printCapacity,maxModelWidth,MIN_DETAIL_MM} from './area-plan.js';
-import {manifoldMesh} from './mesh.js';
+import {tryManifoldMesh} from './mesh.js';
+import {projectRoutes} from './routes.js';
 import {DEFAULT_PRINT_WIDTH,modelColor,ULTRA_MESH_RESOLUTION,validateModelSettings} from './model-settings.js';
 import {modelTerrain,waterFootprint} from './water-surface.js';
 import {repairMeshSeams} from './mesh-seams.js';
@@ -28,8 +29,11 @@ export const MODEL_SURFACES = [
   {key:'green',name:'Green areas',height:'greenHeight',rise:.3},
   {key:'water',name:'Water',rise:0},
   {key:'rivers',name:'Rivers',height:'riverHeight',rise:.3,linear:true},
-  {key:'roads',name:'Roads',height:'roadHeight',rise:DEFAULT_STREET_RISE_MM,linear:true}
+  {key:'roads',name:'Roads',height:'roadHeight',rise:DEFAULT_STREET_RISE_MM,linear:true},
+  // The user's route owns every crossing and sits slightly above the streets.
+  {key:'route',name:'Route',height:'routeHeight',rise:.6,linear:true}
 ];
+export const ROUTE_WIDTH_MM=1.2;
 
 function scaleRecords(records,scale,geometry) {
   return (records||[]).map(record=>{
@@ -150,6 +154,63 @@ function printableBuildings(buildings,scaled,scale,settings,detail){
     omitted:lod.stats.omitted-represented-joined-covered,printBlocks:blocks.length,groupedFootprints:represented,
     joinedFootprints:joined,coveredFootprints:covered}};
 }
+// A street often changes class or passes a short underpass between two
+// printed sections. Dropping that piece leaves a visible gap in an otherwise
+// continuous route. Keep short connectors whose both ends meet printed
+// streets, at the narrower printed width of the streets they join.
+export const STREET_BRIDGE_MM=12,UNDERPASS_BRIDGE_MM=4;
+export function bridgeStreetGaps(kept,dropped,scale=1){
+  const key=([x,y])=>Math.round(x*1e3)+','+Math.round(y*1e3);
+  // Only open line ends count. A gap sits where one printed way stops and
+  // the next starts; side streets that touch a street mid-way stay dropped.
+  const widths=new Map();
+  for(const {line,widthMm} of kept){
+    const points=roadPoints(line);
+    if(points.length<2)continue;
+    for(const point of [points[0],points.at(-1)]){const k=key(point);widths.set(k,Math.min(widths.get(k)??Infinity,widthMm));}
+  }
+  const pieces=[],at=new Map();
+  dropped.forEach((entry,index)=>{
+    const points=roadPoints(entry.line);
+    if(points.length<2)return;
+    let mm=0;for(let j=1;j<points.length;j++)mm+=Math.hypot(points[j][0]-points[j-1][0],points[j][1]-points[j-1][1]);
+    mm*=scale;
+    const a=key(points[0]),b=key(points.at(-1));
+    if(a===b||mm>STREET_BRIDGE_MM||(entry.line.underground&&mm>UNDERPASS_BRIDGE_MM))return;
+    const piece={entry,index,a,b,mm,under:entry.line.underground?mm:0};
+    pieces.push(piece);
+    for(const k of [a,b]){const list=at.get(k);if(list)list.push(piece);else at.set(k,[piece]);}
+  });
+  // Chains of up to three short pieces are common at class changes and
+  // short underpasses. The whole chain must stay within the bridge limits.
+  const used=new Set();
+  const walk=(node,path,mm,under,startWidth)=>{
+    for(const piece of at.get(node)??[]){
+      if(used.has(piece)||path.includes(piece))continue;
+      const total=mm+piece.mm,tunnel=under+piece.under;
+      if(total>STREET_BRIDGE_MM||tunnel>UNDERPASS_BRIDGE_MM)continue;
+      const next=piece.a===node?piece.b:piece.a,end=widths.get(next);
+      if(end!==undefined){
+        const widthMm=Math.min(startWidth,end);
+        for(const p of [...path,piece]){used.add(p);kept.push({line:p.entry.line,widthMm});}
+        return true;
+      }
+      if(path.length<2&&walk(next,[...path,piece],total,tunnel,startWidth))return true;
+    }
+    return false;
+  };
+  for(const piece of pieces){
+    if(used.has(piece))continue;
+    for(const from of [piece.a,piece.b]){const width=widths.get(from);if(width!==undefined&&walk(from,[],0,0,width))break;}
+  }
+  if(used.size){
+    const gone=new Set([...used].map(p=>p.index));
+    let n=0;for(let i=0;i<dropped.length;i++)if(!gone.has(i))dropped[n++]=dropped[i];
+    dropped.length=n;
+  }
+  return kept;
+}
+
 export function modelInput(state, settings) {
   const maxWidth=maxModelWidth(state.wMm,state.hMm,settings.layout);
   if(settings.width>maxWidth)throw new Error(`Check width: use a value up to ${maxWidth} mm to fit this frame on the selected print layout.`);
@@ -159,13 +220,19 @@ export function modelInput(state, settings) {
   const geometry=createGeometry(scaled),shape=geometry.getClipPolygon();
   const detail=printDetail(state,settings.width);
   let narrowRoads=0;
-  const lines=(records,layer,percent)=>(records||[]).flatMap(line=>{
-    if(line.underground)return [];
-    const widthMm=printedLineWidth(line,layer,detail,percent);
-    if(!widthMm){narrowRoads++;return [];}
-    const path=roadPoints(line).map(([x,y])=>[x*scale,y*scale]);
-    return geometry.clipPolylineToPolygon(path,shape).map(points=>({points,widthMm}));
-  });
+  const lines=(records,layer,percent)=>{
+    const kept=[],dropped=[];
+    for(const line of records||[]){
+      const widthMm=line.underground?0:printedLineWidth(line,layer,detail,percent);
+      (widthMm?kept:dropped).push({line,widthMm});
+    }
+    if(layer==='roads')bridgeStreetGaps(kept,dropped,scale);
+    narrowRoads+=dropped.filter(({line})=>!line.underground).length;
+    return kept.flatMap(({line,widthMm})=>{
+      const path=roadPoints(line).map(([x,y])=>[x*scale,y*scale]);
+      return geometry.clipPolylineToPolygon(path,shape).map(points=>({points,widthMm}));
+    });
+  };
   const areas=records=>filterMinDimension(clipBuildings(scaleRecords(records,scale),shape),MIN_PRINT_WIDTH_MM);
   let clippedFootprintIssues=0;
   const buildings=settings.buildings?clipBuildings(scaleRecords(state.osmData?.buildings?.filter(b=>!b.hide3d),scale,{width:scaled.wMm,height:scaled.hMm,contains:geometry.isInShape}),shape,()=>clippedFootprintIssues++):[];
@@ -179,11 +246,24 @@ export function modelInput(state, settings) {
     ?neighborhoodHeights(buildings,detail.metresPerMm):undefined;
   return {state:scaled,nearbyHeights,buildings:separateBuildingParts(buildingLod.buildings,scaled.wMm,scaled.hMm),buildingStats:{...buildingLod.stats,urbanBlocks},clippedFootprintIssues,narrowRoads,
     water,flowLines,green:settings.green?areas(state.osmData?.greenAreas):[],
-    roads,rivers:settings.rivers?lines(state.osmData?.waterLines,'rivers',settings.riverWidth):[]};
+    roads,rivers:settings.rivers?lines(state.osmData?.waterLines,'rivers',settings.riverWidth):[],
+    route:settings.route?printedRoute(state,settings,scale):[]};
+}
+// Detail far below the printed width only adds mesh faces. Start at a tenth
+// of the line width and coarsen until a dense GPS log fits the point budget.
+const MAX_ROUTE_MODEL_POINTS=8000;
+function printedRoute(state,settings,scale){
+  const widthMm=Math.max(MIN_PRINT_WIDTH_MM,ROUTE_WIDTH_MM*(settings.routeWidth??100)/100);
+  let tolerance=Math.max(.03,widthMm/10/scale),lines=[];
+  for(;;tolerance*=2){
+    lines=projectRoutes(state,state.route?.lines,{tolerance});
+    if(lines.reduce((n,line)=>n+line.length,0)<=MAX_ROUTE_MODEL_POINTS||tolerance*scale>widthMm)break;
+  }
+  return lines.map(points=>({points:points.map(([x,y])=>[x*scale,y*scale]),widthMm}));
 }
 export function modelInputKey(settings){
   return JSON.stringify([settings.width,settings.terrain,settings.buildings,settings.roads,
-    settings.water,settings.green,settings.rivers,settings.minBuildingArea,settings.roadWidth,settings.riverWidth]);
+    settings.water,settings.green,settings.rivers,settings.minBuildingArea,settings.roadWidth,settings.riverWidth,settings.route,settings.routeWidth]);
 }
 export function terrainReliefHeight(state,percent=100) {
   const metresPerMm=state.renderBbox?metresPerPrintMm(state.renderBbox,state.wMm):0;
@@ -297,6 +377,22 @@ function packSolid(solid,heightMm,withColors) {
   return mesh.precisionWarning?repairMeshSeams(mesh):mesh;
 }
 
+// Simplification can cut across a concave corner owned by another material.
+// Keep a repaired insert inside its assigned footprint. Returns null when the
+// section cannot follow the terrain.
+export function drapeSection(drape,section,riseMm,key,keep){
+  const attempt=input=>{
+    try{const solid=drape(input,riseMm,key);return solid?.status()==='NoError'?solid:null;}
+    catch(error){if(error.name!=='ManifoldError')throw error;return null;}
+  };
+  const solid=attempt(section);
+  if(solid)return {solid,section};
+  const repaired=keep(keep(section.simplify(.005)).intersect(section));
+  if(repaired.isEmpty())return null;
+  const retry=attempt(repaired);
+  return retry?{solid:retry,section:repaired}:null;
+}
+
 export function printableMesh(solid,heightMm,withColors=false){
   const mesh=packSolid(solid,heightMm,withColors);
   if(!mesh.precisionWarning)return mesh;
@@ -322,13 +418,13 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
   const areaRecords=[...(settings.buildings?input.buildings:[]),...(settings.water?input.water:[]),...(settings.green?input.green:[])];
   const capacity=printCapacity(s),areaLimit=Math.floor(150000*capacity);
   let areaPoints=0;for(const record of areaRecords)for(const polygon of record.polygons)for(const ring of polygon){areaPoints+=ring.length;if(areaPoints>areaLimit)throw new Error('Area geometry exceeds the print-size point budget. Select a smaller area or disable buildings / area layers.');}
-  const linePoints=[...input.roads,...input.rivers].reduce((n,line)=>n+roadPoints(line).length,0);
+  const linePoints=[...input.roads,...input.rivers,...(input.route??[])].reduce((n,line)=>n+roadPoints(line).length,0);
   if(linePoints>MAX_MODEL_LINE_POINTS*capacity)throw new Error('Street/river geometry is too large for browser modeling. Select a smaller area or disable those layers.');
   const layerPoints=areaPoints+linePoints;
   const {Manifold}=engine, owned=[];
   const keep=object=>{owned.push(object);return object;};
   const colored=(solid,color)=>{const c=rgb(color);return keep(solid.setProperties(3,(p)=>{p[0]=c[0];p[1]=c[1];p[2]=c[2];}));};
-  const counts={buildings:settings.buildings?input.buildings.length:0,roads:settings.roads?input.roads.length:0,water:settings.water?input.water.length:0,green:settings.green?input.green.length:0,rivers:settings.rivers?input.rivers.length:0};
+  const counts={buildings:settings.buildings?input.buildings.length:0,roads:settings.roads?input.roads.length:0,water:settings.water?input.water.length:0,green:settings.green?input.green.length:0,rivers:settings.rivers?input.rivers.length:0,route:settings.route?input.route.length:0};
   const layered=Object.values(counts).some(Boolean);
   try {
     progress({percent:8,detail:'Meshing terrain and base'});
@@ -359,19 +455,18 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
       const started=performance.now();
       try{
         for(const {mesh,landmark,credit,record,followsSlope} of buildings) {
-          const solid=manifoldMesh(engine,mesh);
-          if(solid.status()!=='NoError'||solid.isEmpty()){
-            solid.delete();
+          const solid=tryManifoldMesh(engine,mesh);
+          if(!solid){
             if(landmark){
               landmarkFallbacks++;
               for(const fallback of buildingMeshes(s,[{...landmark,landmarkModel:null}],buildingOptions)){
-                const fallbackSolid=manifoldMesh(engine,fallback.mesh);
-                if(fallbackSolid.status()==='NoError'&&!fallbackSolid.isEmpty()){
+                const fallbackSolid=tryManifoldMesh(engine,fallback.mesh);
+                if(fallbackSolid){
                   buildingSolids.push(fallbackSolid);
                   if(fallback.followsSlope)sloped.push(fallbackSolid);
                   buildingFootprints.add(record);
                   printableBuildings.add(record);
-                }else{fallbackSolid.delete();footprintIssues.skipped++;}
+                }else footprintIssues.skipped++;
               }
             }else{
               footprintIssues.skipped++;
@@ -415,22 +510,9 @@ export async function buildModel(engine, state, settings, progress=()=>{},{color
     for(const layer of sections){
       const {section,riseMm,name,color,key}=layer;
       progress({percent:54+overlays.length*7,detail:`Building ${name} geometry`});
-      let solid;
-      try{solid=drape(section,riseMm,key);}
-      catch(error){
-        if(error.name!=='ManifoldError')throw error;
-      }
-      if(solid?.status()!=='NoError'){
-        // Simplification can cut across a concave corner owned by another
-        // material. Keep a repaired insert inside its assigned footprint.
-        const repaired=keep(keep(section.simplify(.005)).intersect(section));
-        if(!repaired.isEmpty()){
-          try{solid=drape(repaired,riseMm,key);}
-          catch(error){throw new Error(`${name} geometry could not be modeled. Reduce the area or disable this layer.`,{cause:error});}
-          layer.section=repaired;
-        }
-      }
-      if(solid?.status()!=='NoError')throw new Error(`${name} geometry could not be modeled. Reduce the area or disable this layer.`);
+      const draped=drapeSection(drape,section,riseMm,key,keep);
+      if(!draped)throw new Error(`${name} geometry could not be modeled. Reduce the area or disable this layer.`);
+      const {solid}=draped;layer.section=draped.section;
       if(!solid.isEmpty())overlays.push({layer:key,name,color,solid});
     }
     if(buildingInlay){

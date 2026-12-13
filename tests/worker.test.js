@@ -66,3 +66,23 @@ test('Map worker sends changed layers once and rebuilds full, independently usab
   assert.equal(result.data.waterAreas,data.waterAreas);
   assert.deepEqual(data.buildings,[]);
 });
+
+test('A job finishing after disposeWorkers terminates its worker instead of parking it',async()=>{
+  const created=[];
+  class FakeWorker{constructor(){this.terminated=false;created.push(this);}postMessage(){}terminate(){this.terminated=true;}}
+  const original=globalThis.Worker;
+  globalThis.Worker=FakeWorker;
+  try{
+    const running=runWorker('terrain',{});
+    disposeWorkers();
+    created[0].onmessage({data:{result:1}});
+    assert.equal(await running,1);
+    assert.ok(created[0].terminated);
+    // Later jobs start a fresh worker and may park it again.
+    const next=runWorker('terrain',{});
+    assert.equal(created.length,2);
+    created[1].onmessage({data:{result:2}});
+    assert.equal(await next,2);
+    assert.equal(created[1].terminated,false);
+  }finally{disposeWorkers();if(original===undefined)delete globalThis.Worker;else globalThis.Worker=original;}
+});

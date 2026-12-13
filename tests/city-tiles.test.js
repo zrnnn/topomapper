@@ -407,3 +407,50 @@ test('Detailed Overture tiles preserve parent IDs, measured heights and grounded
   assert.deepEqual(decode('building_part',{height:13,min_height:4}),[]);
   assert.deepEqual(decode('building_part',{building_id:'g-parent'}),[]);
 });
+
+test('City tile lanes grow while tiles arrive quickly and never exceed six requests',async t=>{
+  const {loadCityTiles}=await import('../src/lib/city-tiles.js');
+  const {cacheBytes}=await import('../src/lib/data-cache.js');
+  await isolateTileManifests(t);
+  for(const [url,layer] of [['https://tiles.openfreemap.org/planet','building'],['https://tiles.versatiles.org/tiles/osm/tiles.json','buildings']]){
+    await cacheBytes('vector-v2:'+url,new TextEncoder().encode(JSON.stringify({
+      tiles:['https://lanes-'+layer+'.city.test/{z}/{x}/{y}'],maxzoom:14,vector_layers:[{id:layer,minzoom:13}]})));
+  }
+  const n=2**13,frame={...state,outputMode:'3d',wMm:240,hMm:60,renderBbox:{
+    sw:{lat:yLatitude(2691/n)+1e-8,lng:4390/n*360-180+1e-8},
+    ne:{lat:yLatitude(2690/n)-1e-8,lng:4402/n*360-180-1e-8}}};
+  let active=0,peak=0;
+  const result=await loadCityTiles(frame,{cityBuildings:true,fetchImpl:async()=>{
+    active++;peak=Math.max(peak,active);
+    await new Promise(resolve=>setTimeout(resolve,5));
+    active--;
+    return new Response(polygonTile([[[500,500],[2600,500],[2600,2700],[500,2700]]],'building'));
+  }});
+  assert.ok(result.coverage.done>=12,'fixture covers a dozen tiles');
+  assert.ok(peak>3 && peak<=6,'peak '+peak);
+});
+
+test('A throttled primary absorbed by the fallback still slows the tile lanes down',async t=>{
+  const {loadCityTiles}=await import('../src/lib/city-tiles.js');
+  const {cacheBytes}=await import('../src/lib/data-cache.js');
+  await isolateTileManifests(t);
+  for(const [url,layer] of [['https://tiles.openfreemap.org/planet','building'],['https://tiles.versatiles.org/tiles/osm/tiles.json','buildings']]){
+    await cacheBytes('vector-v2:'+url,new TextEncoder().encode(JSON.stringify({
+      tiles:['https://absorb-'+layer+'.city.test/{z}/{x}/{y}'],maxzoom:14,vector_layers:[{id:layer,minzoom:13}]})));
+  }
+  const n=2**13,frame={...state,outputMode:'3d',wMm:240,hMm:60,renderBbox:{
+    sw:{lat:yLatitude(2691/n)+1e-8,lng:4390/n*360-180+1e-8},
+    ne:{lat:yLatitude(2690/n)-1e-8,lng:4402/n*360-180-1e-8}}};
+  let active=0;const starts=[];
+  const result=await loadCityTiles(frame,{cityBuildings:true,fetchImpl:async url=>{
+    const host=new URL(url).hostname;
+    if(host==='absorb-building.city.test')return new Response(null,{status:429,headers:{'Retry-After':'60'}});
+    active++;starts.push(active);
+    await new Promise(resolve=>setTimeout(resolve,5));
+    active--;
+    return new Response(polygonTile([[[500,500],[2600,500],[2600,2700],[500,2700]]],'buildings'));
+  }});
+  assert.equal(result.coverage.done,12);
+  // Without the penalty the quick fallback successes grow the lanes to five.
+  assert.ok(Math.max(...starts.slice(3))<=3,'concurrency '+starts.join(','));
+});

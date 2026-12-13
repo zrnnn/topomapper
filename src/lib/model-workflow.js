@@ -34,12 +34,12 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
   };
   function sync(){
     for(const key of layers){
-      const available=availableLayers?.[key]!==false && (key!=='buildings'||buildingsAvailable);
+      const available=key==='route'?!!state.route?.lines?.length:availableLayers?.[key]!==false && (key!=='buildings'||buildingsAvailable);
       if(!available)settings[key]=false;
       const input=$('model-'+key);
       input.disabled=!available;
       input.checked=settings[key];
-      input.title=available?'':'Use Layers in the preview to load this layer.';
+      input.title=available?'':key==='route'?'Add a route in the Area step.':'Use Layers in the preview to load this layer.';
     }
     for(const option of layerSelect.options)option.disabled=option.value!=='terrain'&&!settings[option.value];
     if(layerSelect.selectedOptions[0]?.disabled)layerSelect.value='terrain';
@@ -92,6 +92,17 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
   }
   formatSelect.onchange=()=>{clearDownload();syncFormat();};
   syncFormat();
+  // Rough starting estimate for the loading dialog. Solid modeling scales with
+  // footprints, line features, mesh resolution and the number of plates.
+  let expectedSeconds;
+  function estimateModelSeconds(quick){
+    const data=state.osmData??{};
+    const buildings=settings.buildings?(data.buildings?.length??0):0;
+    const lines=(settings.roads?(data.roadLines?.length??0):0)+(settings.rivers?(data.waterLines?.length??0):0);
+    const grid=(Math.min(settings.resolution||160,quick?160:600)/160)**2;
+    const plates=(settings.layout?.columns??1)*(settings.layout?.rows??1);
+    return quick?4+buildings/1500+lines/4000+2*grid:(10+buildings/250+lines/1500+8*grid)*(plates>1?1+.4*plates:1);
+  }
   function setState(kind,title,detail,percent=null,etaSeconds=null,summary=null){
     const prepare=$('prepareExportModel');
     prepare.hidden=!!model;
@@ -99,7 +110,7 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
     formatSelect.disabled=kind==='loading';
     prepare.textContent=kind==='loading'?title+'…':'Prepare & download '+formatSelect.value.toUpperCase();
     $('exportModel').hidden=!model;
-    onStatus({state:kind,title,detail,percent,etaSeconds,printable:!!model,cancel:kind==='loading'?()=>job?.abort():null});$('modelFeedback').dataset.state=kind;$('modelTitle').textContent=title;$('modelStatus').textContent=summary||detail;$('modelMetricsPanel').hidden=!summary;$('modelMetrics').textContent=summary?detail:'';$('modelPercent').textContent=Number.isFinite(percent)?`${Math.round(percent)}%`:'';$('modelError').hidden=true;if(Number.isFinite(percent)){$('modelProgress').hidden=false;$('modelProgress').value=percent;}else{$('modelProgress').hidden=kind!=='loading';$('modelProgress').removeAttribute('value');}}
+    onStatus({state:kind,title,detail,percent,etaSeconds,expectedSeconds:kind==='loading'?expectedSeconds:undefined,printable:!!model,cancel:kind==='loading'?()=>job?.abort():null});$('modelFeedback').dataset.state=kind;$('modelTitle').textContent=title;$('modelStatus').textContent=summary||detail;$('modelMetricsPanel').hidden=!summary;$('modelMetrics').textContent=summary?detail:'';$('modelPercent').textContent=Number.isFinite(percent)?`${Math.round(percent)}%`:'';$('modelError').hidden=true;if(Number.isFinite(percent)){$('modelProgress').hidden=false;$('modelProgress').value=percent;}else{$('modelProgress').hidden=kind!=='loading';$('modelProgress').removeAttribute('value');}}
   function invalidate(keepQuickPreview=false){
     clearDownload();clearTimeout(previewTimer);revision++;
     job?.abort();job=null;model=null;
@@ -123,6 +134,7 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
     invalidate(updated);
     if(!updated)scheduleQuick();
   };
+  $('model-route').addEventListener('change',event=>{routeHidden=!event.currentTarget.checked;});
   for(const key of [...numeric,...layers])$('model-'+key).addEventListener('change',()=>{settings[key]=layers.includes(key)?$('model-'+key).checked:Number($('model-'+key).value);settings.preset='custom';invalidate();sync();scheduleQuick();});
   for(const key of numeric)$('model-'+key).addEventListener('input',event=>{updateReadout(event.currentTarget);invalidate();});
   document.querySelectorAll('[data-model-preset]').forEach(el=>el.onclick=()=>{settings={...settings,...MODEL_SCALES,...MODEL_PRESETS[el.dataset.modelPreset],preset:el.dataset.modelPreset};invalidate();sync();scheduleQuick();});
@@ -153,6 +165,7 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
   }
   async function build(quick=false,deadline=Date.now()+(tiled(settings.layout)?480000:180000),display=true,{signal,onProgress}={}) {
     invalidate();const generation=revision,controller=new AbortController();job=controller;
+    expectedSeconds=estimateModelSeconds(quick);
     const active=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
     let percent=2;
     const report=(detail,value,title,etaSeconds)=>{
@@ -164,7 +177,7 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
     try {
       for(const key of numeric)settings[key]=Number($('model-'+key).value);
       const incomplete=incompleteMapLayers(state.osmStatus,settings);
-      const geometryRevision=[state.terrainVersion,state.osmDataVersion,state.wMm,state.hMm,state.shape];
+      const geometryRevision=[state.terrainVersion,state.osmDataVersion,state.routeVersion??0,state.wMm,state.hMm,state.shape];
       const {colors,preset,format,...geometrySettings}=settings;
       const cacheKey=JSON.stringify([geometryRevision,geometrySettings]);
       const cached=!quick&&prepared?.key===cacheKey;
@@ -182,7 +195,8 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
           renderBbox:state.renderBbox,mapSource:state.osmStatus.source,
           // Building groups need the mapped corridors even when their colored
           // layers are hidden. The model still emits only the selected layers.
-          osmData:filterSelectedLayers(state.osmData||{}, {loadLayers:settings.buildings?{buildings:true,labels:false}:{...settings,rivers:settings.rivers||settings.water,labels:false}})};
+          osmData:filterSelectedLayers(state.osmData||{}, {loadLayers:settings.buildings?{buildings:true,labels:false}:{...settings,rivers:settings.rivers||settings.water,labels:false}}),
+          route:settings.route&&state.route?{lines:state.route.lines}:null};
         if(!quick&&tiled(settings.layout)){
           plateKey=++nextPlateKey;
           plateSource={state:workerState,settings:{...settings},geometryRevision};
@@ -316,11 +330,19 @@ export function initModelWorkflow(state,{runExportFlow,signal,onStatus=()=>{},on
     settings.width=state.wMm;
     $('model-width').max=maxModelWidth(state.wMm,state.hMm,state.layout);
     if(loadLayers){
-      for(const key of layers)settings[key]=loadLayers[key]!==false;
+      for(const key of layers)settings[key]=key==='route'?!!state.route?.lines?.length&&!routeHidden:loadLayers[key]!==false;
       if(settings.terrain && !layers.slice(1).some(key=>settings[key]))settings.resolution=ULTRA_MESH_RESOLUTION;
       settings.preset='custom';
     }
     invalidate();sync();syncFormat();
   }
-  return {incompleteLayers:()=>incompleteMapLayers(state.osmStatus,settings),configureArea,open,invalidate,zoom:direction=>preview?.zoom(direction),resetView:()=>preview?.reset(),dispose(){clearDownload();clearTimeout(previewTimer);disposed=true;job?.abort();preview?.dispose();}};
+  // A route can be added or removed after the area was loaded.
+  // The 3D preview rebuilds when it is opened, so no build starts here.
+  // A replaced route keeps the user's choice to hide it.
+  let routeHidden=false;
+  function setRoute(available){
+    settings.route=!!available&&!routeHidden;
+    invalidate();sync();
+  }
+  return {setRoute,incompleteLayers:()=>incompleteMapLayers(state.osmStatus,settings),configureArea,open,invalidate,zoom:direction=>preview?.zoom(direction),resetView:()=>preview?.reset(),dispose(){clearDownload();clearTimeout(previewTimer);disposed=true;job?.abort();preview?.dispose();}};
 }

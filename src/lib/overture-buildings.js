@@ -30,8 +30,13 @@ export async function openBuildingArchive({release,signal,budget,fetchImpl=fetch
       if(cached?.byteLength===length)return {data:cached.buffer};
       if(cooldown?.until>Date.now())throw cooldown;
       checkDownloadBudget(budget);
-      const timeout=AbortSignal.timeout(stallMs);
-      const active=AbortSignal.any([signal,rangeSignal,timeout].filter(Boolean));
+      // Abort a stalled range, not a slow one: large leaf directories need
+      // longer than stallMs on a modest connection while bytes keep arriving.
+      const stall=new AbortController();let timer;
+      const arm=()=>{clearTimeout(timer);timer=setTimeout(()=>stall.abort(new DOMException('Overture range stalled','TimeoutError')),stallMs);};
+      arm();
+      const active=AbortSignal.any([signal,rangeSignal,stall.signal].filter(Boolean));
+      try{
       const end=offset+length-1;
       const response=await fetchImpl(url,{headers:{Range:'bytes='+offset+'-'+end},signal:active,credentials:'omit',referrerPolicy:'no-referrer'});
       const range=response.headers.get('Content-Range')??'';
@@ -43,12 +48,13 @@ export async function openBuildingArchive({release,signal,budget,fetchImpl=fetch
         if(wait)cooldown=error;
         throw error;
       }
-      const bytes=await readBounded(response,{maxBytes:length,budget,signal:active});
+      const bytes=await readBounded(response,{maxBytes:length,budget,signal:active,onProgress:arm});
       if(bytes.length!==length)throw new Error('Incomplete Overture range');
       const record={key,bytes};
       if(offset===0)headerRange=record;
       else samples.set(bytes.buffer,record);
       return {data:bytes.buffer};
+      }finally{clearTimeout(timer);}
     }
   };
   async function decompress(data,compression){

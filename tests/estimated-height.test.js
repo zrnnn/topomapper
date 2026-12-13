@@ -34,13 +34,15 @@ test('City print floors preserve visible height variation, while known heights a
   for(const source of types){
     const b={...building,height:{source,metres:9}};
     assert.equal(buildingRiseMm(b,1,75,.75),9);
-    assert.equal(buildingRiseMm(b,200,1,.75),.75);
+    // Far below print scale a known height is lifted to legibility by the
+    // square root of its ratio to a typical building, not clamped to the floor.
+    assert.ok(Math.abs(buildingRiseMm(b,200,1,.75)-1.2*Math.sqrt(9))<1e-9);
   }
   for(const source of ['fallback','urban']){
     const heights=Array.from({length:80},(_,i)=>buildingRiseMm(
       {...building,id:source+'/'+i,detailSource:'census',height:{source,metres:9}},200,9,.75));
-    assert.ok(heights.every(h=>h>=.75 && h<=.75+.5*9/200));
-    assert.ok(Math.max(...heights)-Math.min(...heights)>.015);
+    assert.ok(heights.every(h=>h>=1.2*Math.sqrt(.5)-1e-9 && h<=1.2*Math.sqrt(1.5)+1e-9));
+    assert.ok(Math.max(...heights)-Math.min(...heights)>.2);
   }
   const osm={type:'way',id:1,tags:{building:'yes','building:use':'garage'},
     geometry:building.polygons[0][0].map(([lon,lat])=>({lon,lat}))};
@@ -87,4 +89,23 @@ test('Local roof medians guide estimates without letting a landmark or one outli
   assert.ok(estimate(610,100)>estimate(10,100));
   assert.equal(estimate(610,0),9);
   assert.equal(estimate(10,50),(9+estimate(10,100))/2);
+});
+
+test('Legible heights lift low roofs, compress towers and leave city scale unchanged',async()=>{
+  const {legibleRiseMm}=await import('../src/lib/estimated-height.js');
+  // City scale: a typical building is already legible.
+  assert.equal(legibleRiseMm(30,3),30);
+  // Regional scale (50 m/mm): 9 m house, 300 m tower.
+  const typical=9/50;
+  assert.ok(Math.abs(legibleRiseMm(typical,typical)-1.2)<1e-9);
+  const tower=legibleRiseMm(300/50,typical);
+  assert.ok(tower<1.2*Math.sqrt(300/9)+1e-9&&tower>=300/50);
+  assert.ok(tower<10);
+});
+
+test('Legible lift has no jump where typical buildings reach the legible height',async()=>{
+  const {legibleRiseMm,LEGIBLE_TYPICAL_MM}=await import('../src/lib/estimated-height.js');
+  const below=legibleRiseMm(.6,LEGIBLE_TYPICAL_MM-1e-6),at=legibleRiseMm(.6,LEGIBLE_TYPICAL_MM);
+  assert.ok(Math.abs(below-at)<1e-3);
+  let last=0;for(let t=.05;t<20;t+=.05){const v=legibleRiseMm(t,.5);assert.ok(v>=last&&v>=t);last=v;}
 });

@@ -88,5 +88,5 @@ export function createGenerationProgress({km2,layers,mode,continuation,deadline}
     percent=phases.render.fraction===1?100:Math.max(percent,Math.min(99,Math.floor(100*completed/weight)));
     return read();
   }
-  return {read,update};
+  return {read,update,plannedSeconds:weight};
 }

@@ -21,6 +21,7 @@ import {citySkylineQuery,sampleCityBuildings} from './city-building-samples.js';
 import {sameLandmarkSite} from './footprint-index.js';
 import {simpleVectorBuilding} from './building-shapes.js';
 import {buildUrbanBlocks,removeSurveyedEstimates,clearBlockedGroups,coverageClearance,roadsidePlacement,mappedRoofAt,surveyedPrintBoxes,withoutSurveyedEstimates} from './urban-blocks.js';
+import {rankProviders as rankMirrors} from './provider-probe.js';
 import {requestedStages,filterSelectedLayers,selectedLayers,incompleteMapLayers} from './layer-selection.js';
 
 const layerFields={water:'waterAreas',green:'greenAreas',labels:'labels',rivers:'waterLines',roads:'roadLines',buildings:'buildings'};
@@ -214,6 +215,12 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
     const pool=endpoints||MAP_PROVIDERS;
     endpoints=[...new Set([...pool.filter(e=>!MAP_PROVIDERS.includes(e)),regional,extraMirror,...pool.filter(e=>MAP_PROVIDERS.includes(e))].filter(Boolean))];
   }
+  // A short probe moves dead or banned mirrors back before the first real
+  // query. It runs only once a query misses the cache, so tile-only and
+  // cached loads never wait for it. The query waits at most 800 ms; a slow
+  // round finishes in the background. Results are reused for 10 minutes.
+  let probe=null;
+  const probeMirrors=signal=>request===requestMapData?(probe??=new Promise(resolve=>{const timer=setTimeout(resolve,800);rankMirrors('overpass',{endpoints,signal}).catch(()=>{}).then(()=>{clearTimeout(timer);resolve();});})):null;
   const cacheKey=(query,routes=endpoints)=>'osm-v2:'+JSON.stringify(routes)+':'+query;
   async function loadQuery(query,signal,report,{budget:allowance=budget,routes=endpoints,fresh=false,...options}={}) {
     signal?.throwIfAborted();
@@ -230,6 +237,7 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
     }
     const fetchQuery=async()=>{
       checkDownloadBudget(allowance);
+      await probeMirrors(signal);
       let responseBytes;
       const result=await request(query,{signal,endpoints:routes,budget:allowance,...options,
         onBytes:bytes=>{responseBytes=bytes;},onAccessDenied:host=>accessDenied.add(host),progress:report});
@@ -610,9 +618,10 @@ export async function loadMapLayers(state,{deadline=Date.now()+mapLoadAllowance(
     try{
       publish('buildings','Checking city roof heights for matching footprints');
       const roofs=await roofLoader(state,result.incoming.buildings,{budget:buildingTilesBudget,
-        signal:AbortSignal.any([signal,AbortSignal.timeout(Math.max(1,Math.min(5000,deadline-Date.now())))]),progress:detail=>publish('buildings',detail)});
+        signal:AbortSignal.any([signal,AbortSignal.timeout(Math.max(1,Math.min(20000,deadline-Date.now())))]),progress:detail=>publish('buildings',detail)});
       result.incoming.buildings=roofs.buildings;
       if(roofs.count)result.source+=' + '+roofSource;
+      if(roofs.complete===false)result.advisory=[result.advisory,'City roof heights were partly loaded. Remaining buildings use estimated heights.'].filter(Boolean).join(' ');
     }catch(error){
       result.advisory=[result.advisory,'City roof heights unavailable ('+(error.name==='TimeoutError'?'time limit reached':error.message)+'). Existing building heights were kept.'].filter(Boolean).join(' ');
     }

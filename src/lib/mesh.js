@@ -203,5 +203,23 @@ export function manifoldMesh(engine,mesh,triangleRuns){
   const positions=new Float32Array(mesh.v.length*3),triangles=new Uint32Array(mesh.t.length*3);
   mesh.v.forEach((point,i)=>positions.set(point,i*3));
   mesh.t.forEach((face,i)=>triangles.set(face,i*3));
-  return new engine.Manifold(new engine.Mesh({numProp:3,vertProperties:positions,triVerts:triangles,...triangleRuns}));
+  const input=new engine.Mesh({numProp:3,vertProperties:positions,triVerts:triangles,...triangleRuns});
+  try{return new engine.Manifold(input);}
+  catch(error){
+    // Imported and clipped meshes can repeat a vertex along an edge. Merging
+    // coincident positions closes such seams without changing the geometry.
+    if(error?.name!=='ManifoldError'||triangleRuns||!input.merge())throw error;
+    return new engine.Manifold(input);
+  }
+}
+
+// One invalid building must not abort the whole model. Returns null when the
+// mesh cannot be closed, so the caller can fall back or count it as skipped.
+export function tryManifoldMesh(engine,mesh){
+  let solid;
+  try{solid=manifoldMesh(engine,mesh);}
+  catch(error){if(error?.name==='ManifoldError')return null;throw error;}
+  // An inside-out shell is closed but has negative volume; treat it as broken.
+  if(solid.isEmpty()||!(solid.volume()>0)){solid.delete();return null;}
+  return solid;
 }

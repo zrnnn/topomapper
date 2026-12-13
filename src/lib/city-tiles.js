@@ -9,6 +9,7 @@ import {latitudeY,yLatitude,validateBounds} from './terrain.js';
 import {overtureSource,openBuildingArchive} from './overture-buildings.js';
 import {DataLimitError} from './data-budget.js';
 import {readVectorSource,tileManifest} from './vector-source.js';
+import {adaptiveLimit} from './request-retry.js';
 import {emptyMapData,mapProjection} from './map-parser.js';
 import {roadRecord,riverRecord} from './road-style.js';
 import {locationBins} from './building-inventory.js';
@@ -65,7 +66,10 @@ export function vectorTilePlan(bounds,{maxTiles=16,maxZoom=12,width=200,height=w
 // that request ceiling use urban land-use polygons at overview zooms.
 export const CITY_TILE_LIMIT=256;
 const CITY_BATCH=32;
-const TILE_LANES=3;
+// Lanes start at three and grow to six while tiles arrive quickly; HTTP 429,
+// gateway errors or stalls halve them. Each tile uses one host, so no host
+// sees more than six concurrent requests from one batch.
+const TILE_LANES=3,MAX_TILE_LANES=6;
 const tileKey=({x,y,z})=>z+'/'+x+'/'+y;
 const emptyTile=()=>({data:emptyMapData(),buildingLocations:[],urbanAreas:[],protectedParks:[],vertices:0,omittedPolygons:0});
 
@@ -258,8 +262,13 @@ export async function loadCityTiles(state,{
       return readChildren();
     }
   }
+  // Shared with fetchTile: a throttled source whose tile another source
+  // recovered still slows the batch down.
+  const throttled=error=>/HTTP (429|5\d\d)|stalled|rate limit/i.test(error?.message);
+  const lanes=adaptiveLimit({min:2,max:MAX_TILE_LANES,initial:TILE_LANES,throttled});
   async function fetchTile(tile,index){
     const errors=[];
+    let absorbed=false;
     const paused=source=>(sourceHealth.get(source)?.until??0)>Date.now();
     const order=providers.filter(source=>source!==overtureSource||(!blocksOnly&&manifests.has(source)&&!paused(source))).sort((a,b)=>Number(paused(a))-Number(paused(b)));
     // A previous batch may have used both tilesets. Decode saved coverage
@@ -280,9 +289,11 @@ export async function loadCityTiles(state,{
         const result=await readFromSource(tile,index,source,await getSource(source),false);
         sourceHealth.delete(source);
         used.add(source.name);
+        if(absorbed)lanes.penalize();
         return result;
       }catch(error){
         if(signal?.aborted)throw error;
+        if(throttled(error)&&!error.paused)absorbed=true;
         if(/stalled|HTTP (502|503|504)|failed to fetch|fetch failed/i.test(error.message)){
           const count=(sourceHealth.get(source)?.count??0)+1;
           sourceHealth.set(source,{count,until:count>=2?Date.now()+30000:0});
@@ -295,9 +306,11 @@ export async function loadCityTiles(state,{
     throw new Error(errors.join(' · '));
   }
   update(`Loading ${positions.length} tiles at level ${plan.z}${blocksOnly?' · simplified urban areas':''}`);
-  await Promise.all(Array.from({length:Math.min(TILE_LANES,positions.length)},async()=>{
-    while(cursor<positions.length && !signal?.aborted){
+  await Promise.all(Array.from({length:Math.min(MAX_TILE_LANES,positions.length)},async()=>{
+    while(cursor<positions.length && !signal?.aborted)await lanes.run(async()=>{
+      if(cursor>=positions.length || signal?.aborted)return;
       const i=cursor++,tile=positions[i],index=indices[i];
+      let failure;
       try{
         const decoded=await fetchTile(tile,index);
         const buildings=decoded.data.buildings;
@@ -309,11 +322,13 @@ export async function loadCityTiles(state,{
         omittedPolygons+=decoded.omittedPolygons;
         done++;
       }catch(error){
-        missed.push(index);failures.add(error.message);
+        missed.push(index);failures.add(error.message);failure=error;
       }
       settled++;
       update(`${start+done}/${plan.tiles.length} tiles loaded · ${settled}/${positions.length} checked in this batch${missed.length?' · '+missed.length+' pending retry':''}`);
-    }
+      // Report the failure to the lane governor only after bookkeeping.
+      if(failure)throw failure;
+    },signal).catch(()=>{});
   }));
   if(!done && !start)throw new Error([...failures].join(' · ')||'Map tile loading timed out');
   missed.push(...indices.slice(cursor));

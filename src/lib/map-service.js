@@ -10,9 +10,18 @@ export const mapLoadAllowance=(mode,layers,{dense=false,continuation=false}={})=
 export const MAP_QUERY_TIMEOUT_SECONDS=30;
 export const MAP_PROVIDERS=['https://overpass.private.coffee/api/interpreter','https://overpass-api.de/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
 const cooldown=new Map(),providerQueue=new Set(),waitingForProvider=new Set();
-const speeds=new Map();
+const speeds=new Map(),health=new Map();
 const FIRST_RESPONSE_MS=12000;
-// Rank actual completed requests, not extra probes that consume public quotas.
+export const HEALTH_TTL_MS=10*60000;
+// A health check is fresher evidence than older timings: a mirror that just
+// returned an error page ranks behind one that answered, whatever its history.
+const healthClass=url=>{
+  const entry=health.get(url);
+  if(!entry || Date.now()-entry.at>HEALTH_TTL_MS)return 1;
+  return entry.state==='ok'?0:entry.state==='failed'?2:1;
+};
+// Completed requests rank mirrors; a rare tiny health check (provider-probe.js)
+// only orders mirrors without history and demotes broken ones.
 // A user-supplied endpoint stays first; the .ru service is always a last resort.
 export function rankProviders(endpoints){
   return [...endpoints].sort((a,b)=>{
@@ -21,15 +30,31 @@ export function rankProviders(endpoints){
       if(!MAP_PROVIDERS.includes(url) && !isRegionalMirror(url))return 0;
       return host.endsWith('.ru')?2:1;
     };
-    return tier(a)-tier(b)||Number(providerQueue.has(a))-Number(providerQueue.has(b))||(speeds.get(a)??Infinity)-(speeds.get(b)??Infinity);
+    return tier(a)-tier(b)||Number(providerQueue.has(a))-Number(providerQueue.has(b))||healthClass(a)-healthClass(b)||
+      (speeds.get(a)??Infinity)-(speeds.get(b)??Infinity)||(health.get(a)?.latency??Infinity)-(health.get(b)?.latency??Infinity);
   });
 }
+// state: ok | slow (no answer within the check timeout) | failed.
+// Failures reuse the request cooldowns, so every caller skips the mirror.
+export function recordProviderHealth(endpoint,{state,latency=null,status=null,retryMs=0,at=Date.now(),pause:cool=true}){
+  // A restored record from the future (clock moved back) would outlive its TTL.
+  if(at>Date.now())return;
+  health.set(endpoint,{state,latency,at});
+  if(state!=='failed'||!cool)return;
+  // A result restored from an earlier worker keeps its original cooldown end.
+  const pause=(reason,delay)=>{if(at+delay>Date.now())pauseProvider(endpoint,reason,at+delay-Date.now());};
+  if([429,406].includes(status))pause(`HTTP ${status} rate limit cooldown`,Math.max(30000,retryMs));
+  else if([408,500,502,503,504].includes(status))pause(`HTTP ${status}`,Math.max(10000,retryMs));
+  else pause('health check failed',60000);
+}
+export const providerHealth=endpoint=>({...health.get(endpoint),speed:speeds.get(endpoint),paused:!!pausedReason(endpoint)});
 function pausedReason(endpoint) {
   const pause=cooldown.get(endpoint);
   return pause && pause.until>Date.now()?pause.reason+' · retry in '+Math.ceil((pause.until-Date.now())/1000)+' s':null;
 }
 function pauseProvider(endpoint,reason,delay=30000) {
-  cooldown.set(endpoint,{until:Date.now()+delay,reason});
+  const until=Date.now()+delay;
+  if((cooldown.get(endpoint)?.until??0)<until)cooldown.set(endpoint,{until,reason});
 }
 function waitForProvider(endpoints,signal){
   signal?.throwIfAborted();
@@ -159,6 +184,7 @@ async function requestMapAttempt(query,{signal,progress=()=>{},fetchImpl=fetch,t
           onSuccess?.(endpoint);
           const elapsed=performance.now()-started;
           speeds.set(endpoint,speeds.has(endpoint)?speeds.get(endpoint)*.7+elapsed*.3:elapsed);
+          if(health.get(endpoint)?.state!=='ok')health.set(endpoint,{state:'ok',latency:health.get(endpoint)?.latency??null,at:Date.now()});
           return data;
         }catch(error){
           if(error.name==='AbortError'&&!signal?.aborted)throw Object.assign(new Error(host+': request timed out'),{code:'timeout'});

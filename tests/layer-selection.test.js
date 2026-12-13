@@ -80,3 +80,19 @@ test('Retry preserves previously loaded geometry when a remaining provider fails
   assert.match(result.status.error,/429/);
   assert.equal(result.status.source,previous.status.source);
 });
+
+test('A hanging Overpass health check delays the first uncached query by at most a moment',async t=>{
+  const previousFetch=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=previousFetch;});
+  const started=performance.now();let firstQuery=null;
+  globalThis.fetch=async(url,init)=>{
+    if(decodeURIComponent(init?.body??'').includes('node(1);out ids'))return new Promise((_,reject)=>
+      init.signal.addEventListener('abort',()=>reject(init.signal.reason),{once:true}));
+    firstQuery??=performance.now()-started;
+    return Response.json({version:.6,osm3s:{timestamp_osm_base:'x'},elements:[{type:'node',id:1}]});
+  };
+  const result=await loadMapLayers({...state,rawMapDetail:true,renderBbox:{sw:{lat:46.6,lng:11},ne:{lat:46.7,lng:11.1}},
+    loadLayers:{...off,water:true}},{});
+  assert.equal(result.status.error,null);
+  assert.ok(firstQuery>=700 && firstQuery<1500,'first query after '+Math.round(firstQuery)+' ms');
+});

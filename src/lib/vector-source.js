@@ -29,7 +29,8 @@ async function download(url,{signal,progress,budget,fetchImpl,stallMs,maxBytes})
   checkDownloadBudget(budget);
   const host=new URL(url).hostname,pause=cooldowns.get(host);
   if(pause?.until>Date.now()){
-    throw Object.assign(new Error(host+': HTTP '+pause.status+' · retry in '+Math.ceil((pause.until-Date.now())/1000)+' s'),{status:pause.status});
+    // `paused`: no request was sent, so lane governors should not count it again.
+    throw Object.assign(new Error(host+': HTTP '+pause.status+' · retry in '+Math.ceil((pause.until-Date.now())/1000)+' s'),{status:pause.status,paused:true});
   }
   if(pause)cooldowns.delete(host);
   const stall=new AbortController();

@@ -661,3 +661,57 @@ test('3DBAG uses roof height above local ground and retains existing footprints 
   assert.equal((await addRegionalHeights({...local,outputMode:'2d'},buildings,options)).count,0);
   assert.equal(calls,1);
 });
+
+test('City roof heights page through the source and keep earlier pages when a later one fails',async()=>{
+  const roofAt=i=>{
+    const ring=rect(-73.9864+i*.00001,40.7475,.000008,.00001);
+    return {ring,feature:{type:'Feature',geometry:{type:'Polygon',coordinates:[ring]},properties:{height_roof:String(10+i)}}};
+  };
+  const roofs=Array.from({length:401},(_,i)=>roofAt(i));
+  // Footprints are projected for the frame they are matched in.
+  const buildingsIn=frame=>{const project=mapProjection(frame);
+    return [0,400].map(i=>({id:'p'+i,polygons:[[roofs[i].ring.map(([lng,lat])=>project(lat,lng))]],height:{estimated:true,source:'tile'}}));};
+  const offsets=[];
+  const fetchImpl=async url=>{
+    const offset=Number(new URL(url).searchParams.get('$offset')??0);offsets.push(offset);
+    return Response.json({type:'FeatureCollection',features:roofs.slice(offset,offset+400).map(r=>r.feature)});
+  };
+  // Distinct frames keep this test independent of cached pages.
+  const frame=lat=>({...state,renderBbox:{...state.renderBbox,sw:{...state.renderBbox.sw,lat}}});
+  const paged=await addNYCHeights(frame(40.74742),buildingsIn(frame(40.74742)),{fetchImpl});
+  assert.deepEqual(offsets,[0,400]);
+  assert.equal(paged.complete,true);assert.equal(paged.count,2);
+  const failing=async url=>{if(new URL(url).searchParams.has('$offset'))throw new DOMException('slow','TimeoutError');return fetchImpl(url);};
+  const partial=await addNYCHeights(frame(40.74743),buildingsIn(frame(40.74743)),{fetchImpl:failing});
+  assert.equal(partial.complete,false);assert.equal(partial.count,1);
+});
+
+test('City roof paging drops repeated rows, stops when the server ignores the offset and rethrows a user abort',async()=>{
+  const roofAt=i=>{
+    const ring=rect(-73.9864+i*.00001,40.7475,.000008,.00001);
+    return {ring,feature:{type:'Feature',geometry:{type:'Polygon',coordinates:[ring]},properties:{height_roof:String(10+i),doitt_id:i}}};
+  };
+  const roofs=Array.from({length:900},(_,i)=>roofAt(i));
+  const buildingsIn=frame=>{const project=mapProjection(frame);
+    return [0,399,400,899].map(i=>({id:'p'+i,polygons:[[roofs[i].ring.map(([lng,lat])=>project(lat,lng))]],height:{estimated:true,source:'tile'}}));};
+  const frame=lat=>({...state,renderBbox:{...state.renderBbox,sw:{...state.renderBbox.sw,lat}}});
+  const serve=shift=>{const f=async url=>{const o=shift(Number(new URL(url).searchParams.get('$offset')??0));f.calls++;
+    return Response.json({type:'FeatureCollection',features:roofs.slice(o,o+400).map(r=>r.feature)});};f.calls=0;return f;};
+  // One row inserted upstream between pages repeats the last row of page one.
+  let f=serve(o=>o?o-1:0),local=frame(40.74771);
+  let result=await addNYCHeights(local,buildingsIn(local),{fetchImpl:f});
+  assert.equal(result.count,4,'The repeated roof still matches only its own building');
+  // A server ignoring the offset repeats page one forever.
+  f=serve(()=>0);local=frame(40.74772);
+  result=await addNYCHeights(local,buildingsIn(local),{fetchImpl:f});
+  assert.equal(f.calls,2);
+  assert.equal(result.complete,false);
+  assert.equal(result.count,2);
+  // Cancelling during a later page cancels the job instead of returning a partial result.
+  const controller=new AbortController();local=frame(40.74773);
+  let calls=0;const first=serve(o=>o);
+  await assert.rejects(addNYCHeights(local,buildingsIn(local),{signal:controller.signal,fetchImpl:async url=>{
+    if(calls++){controller.abort();throw controller.signal.reason;}
+    return first(url);
+  }}),{name:'AbortError'});
+});

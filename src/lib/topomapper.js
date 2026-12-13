@@ -22,6 +22,8 @@ import {createCanvasPreview} from './preview2d.js';
 import {createWorkspaceStatus} from './workspace-status.js';
 import {createGenerationProgress} from './generation-progress.js';
 import {emptyMapData,NO_MAP_LAYERS} from './map-transfer.js';
+import {parseRouteFile,routeBounds,projectRoutes,routePath,clipLinesToRect,DEFAULT_ROUTE_STYLE} from './routes.js';
+import {SAMPLE_ROUTES} from './sample-routes.js';
 
 const TERRAIN_CACHE_BYTES=12*1024*1024;
 
@@ -344,6 +346,21 @@ export function initTopomapper() {
       return canvas;
     }
 
+    // Relief detail is limited by the elevation grid. Twice its sample count
+    // keeps shading smooth at print size without oversized embedded images.
+    function reliefEdge(){
+      const {rows=0,cols=0}=state.terrainData??{};
+      return clamp(2*Math.max(rows,cols),600,2400);
+    }
+    async function exportReliefDataUrl(signal,tile){
+      const wMm=tile?.width??state.wMm,hMm=tile?.height??state.hMm;
+      const share=Math.max(wMm,hMm)/Math.max(state.wMm,state.hMm);
+      const scale=Math.max(600,reliefEdge()*share)/Math.max(wMm,hMm);
+      const relief=await reliefCanvas(Math.max(2,Math.round(wMm*scale)),Math.max(2,Math.round(hMm*scale)),
+        Math.round(255*toUnitOpacity(state.png.gradientOpacity)),signal,tile);
+      return relief?.toDataURL('image/png')??null;
+    }
+
     async function getLayeredPreviewDataUrl(signal=lifetime.signal) {
       if(!state.terrainData)return null;
       const preview=document.getElementById('previewArea');
@@ -473,8 +490,12 @@ export function initTopomapper() {
       dragRotate:false,pitchWithRotate:false,touchPitch:false,attributionControl:{compact:true}
     });
     let basemapErrors=0,basemapFallback=false;
-    map.on('error',()=>{
-      if(basemapFallback||(map.getStyle()?.layers?.length&&++basemapErrors<3))return;
+    // Single tile failures are normal on a flaky connection. Switch the
+    // basemap only when the style or a whole source cannot be loaded.
+    map.on('error',event=>{
+      if(basemapFallback)return;
+      const tileError=!!event?.tile||(event?.sourceId&&map.getStyle()?.layers?.length);
+      if(tileError||(map.getStyle()?.layers?.length&&++basemapErrors<3))return;
       basemapFallback=true;
       map.setStyle(terrainBasemap);
     });
@@ -805,6 +826,7 @@ export function initTopomapper() {
           }
         };
         state.layerOrder = [...defaultDesign.layerOrder];
+        applyAreaDesign();
         syncUiFromState();
         markPreviewDirty();
         pushHistoryState();
@@ -856,6 +878,17 @@ export function initTopomapper() {
 
     let previewTimer = null;
     const historyState = { past: [], future: [] };
+    // Design values that follow from the loaded area rather than the style.
+    let areaDesign=null;
+    const applyAreaDesign = () => {
+      if(!areaDesign)return;
+      const {layers,contour,minArea}=areaDesign;
+      for(const [layer,key] of [['water','waterAreas'],['green','greenAreas'],['rivers','rivers'],['roads','roads'],['buildings','buildings'],['labels','labels']]){
+        state.mapFeatures[key].enabled=layers[layer];
+      }
+      state.contour.enabled=contour;
+      state.mapFeatures.buildings.minArea=minArea;
+    };
     const historyLimit = 30;
     let isRestoringHistory = false;
 
@@ -1036,14 +1069,14 @@ export function initTopomapper() {
     $('bgColorText').onchange = (e) => {
       const parsed = parseColorInput(e.target.value);
       if(!parsed) return;
-      state.theme.background = parsed.startsWith('rgb') ? parsed : e.target.value;
+      state.theme.background = parsed.startsWith('rgb') ? (rgbToHex(parsed) ?? parsed) : parsed;
       syncCustomField(parsed, 'bgColorPicker', 'bgColorText', 'bgColorDot');
       applyTheme();
     };
     $('lineColorText').onchange = (e) => {
       const parsed = parseColorInput(e.target.value);
       if(!parsed) return;
-      state.theme.line = parsed.startsWith('rgb') ? parsed : e.target.value;
+      state.theme.line = parsed.startsWith('rgb') ? (rgbToHex(parsed) ?? parsed) : parsed;
       syncCustomField(parsed, 'lineColorPicker', 'lineColorText', 'lineColorDot');
       applyTheme();
     };
@@ -1280,17 +1313,23 @@ export function initTopomapper() {
 
     const pngResolution=$('pngResRange');
     let manualPngResolution=false;
+    // Mobile Safari fails silently above about 16.7 megapixels per canvas.
+    // Touch-only devices, tablets in landscape included, share the Safari canvas limit.
+    const limitedDevice=matchMedia('(pointer: coarse)').matches&&!matchMedia('(hover: hover)').matches;
+    const MOBILE_CANVAS_PIXELS=16e6;
     function pngPixels() {
       const sheetW=state.wMm/state.layout.columns,sheetH=state.hMm/state.layout.rows;
       const longMm=Math.max(sheetW,sheetH);
-      const pixelsPerMm=Number(pngResolution.value)/longMm;
-      return {w:Math.round(sheetW*pixelsPerMm),h:Math.round(sheetH*pixelsPerMm),dpi:Math.round(pixelsPerMm*25.4)};
+      let pixelsPerMm=Number(pngResolution.value)/longMm;
+      const limited=limitedDevice&&sheetW*sheetH*pixelsPerMm**2>MOBILE_CANVAS_PIXELS;
+      if(limited)pixelsPerMm=Math.sqrt(MOBILE_CANVAS_PIXELS/(sheetW*sheetH));
+      return {w:Math.round(sheetW*pixelsPerMm),h:Math.round(sheetH*pixelsPerMm),dpi:Math.round(pixelsPerMm*25.4),limited};
     }
     function updatePngResolution(){
       if(!manualPngResolution)pngResolution.value=Math.ceil(Math.max(state.wMm/state.layout.columns,state.hMm/state.layout.rows)*300/25.4);
-      const {w,h,dpi}=pngPixels();
+      const {w,h,dpi,limited}=pngPixels();
       $('pngResVal').value=`${dpi} DPI`;
-      $('pngResSize').textContent=`${w.toLocaleString()} × ${h.toLocaleString()} px${tiled(state.layout)?' per sheet':''}`;
+      $('pngResSize').textContent=`${w.toLocaleString()} × ${h.toLocaleString()} px${tiled(state.layout)?' per sheet':''}${limited?' · limited on this device':''}`;
       syncSliders();
     }
     pngResolution.oninput=()=>{manualPngResolution=true;updatePngResolution();};
@@ -1502,6 +1541,7 @@ export function initTopomapper() {
       });
     }
 
+    let lastViewfinderFrame='';
     function updateVf() {
       if(disposed) return;
       const ratioLimit={sq:1,circle:1,hex:1,din_l:1/1.414,din_p:1.414}[state.shape];
@@ -1543,7 +1583,12 @@ export function initTopomapper() {
       const sw = map.unproject([cx - hw, cy + hh]);
       const ne = map.unproject([cx + hw, cy - hh]);
       state.bbox = { sw: { lat: sw.lat, lng: sw.lng }, ne: { lat: ne.lat, lng: ne.lng } };
-      if(state.terrainData) {
+      // Panning and zooming move only the selection frame. The loaded preview
+      // depends on its shape and size, so skip the full-grid height scan and
+      // the hidden preview render unless those changed.
+      const frameKey=state.terrainVersion+'/'+state.shape+'/'+state.wMm+'/'+state.hMm;
+      if(state.terrainData && frameKey!==lastViewfinderFrame) {
+        lastViewfinderFrame=frameKey;
         updatePngRangeInfo();
         markPreviewDirty();
       }
@@ -1566,7 +1611,7 @@ export function initTopomapper() {
       const phase=update.phase||(/map|building|road|water/i.test(update.detail)?'map':'terrain');
       $('generationPanel').dataset.state=update.state||'loading';
       $('generationTitle').textContent=update.title||(phase==='terrain'?'Loading elevation':phase==='map'?'Loading map layers':'Preparing preview');
-      workspaceStatus.update('area',{...update,title:$('generationTitle').textContent,readProgress:!update.state?generationProgress?.read:undefined,
+      workspaceStatus.update('area',{...update,title:$('generationTitle').textContent,readProgress:!update.state?generationProgress?.read:undefined,expectedSeconds:generationProgress?.plannedSeconds,
         cancel:()=>overlayController?overlayController.abort('keep-current'):activeJob?.abort(),
         useLoaded:phase==='map'&&overlayController?()=>overlayController?.abort('export-current'):null});
       syncWorkspaceNavigation();
@@ -1839,13 +1884,14 @@ export function initTopomapper() {
           state.loadLayers=layers;
           state.includeBuildings=layers.buildings;
           state.includeMinorRoads=layers.roads&&layers.minorRoads;
-          for(const [layer,key] of [['water','waterAreas'],['green','greenAreas'],['rivers','rivers'],['roads','roads'],['buildings','buildings'],['labels','labels']]){
-            state.mapFeatures[key].enabled=layers[layer];
-          }
-          state.contour.enabled=wantsTerrain;
-          state.mapFeatures.buildings.minArea=detail.minArea;
+          areaDesign={layers,contour:wantsTerrain,minArea:detail.minArea};
+          applyAreaDesign();
           modelWorkflow.configureArea({...detail,overview:cityOverview,buildingsAvailable:layers.buildings,loadLayers:layers});
           syncUiFromState();
+          // A new area starts a new design history. Undo must not restore the
+          // layer switches or footprint detail of the previous area.
+          historyState.past=[];historyState.future=[];
+          pushHistoryState();
         }
         state.terrainData = terrain;
         $('terrainSource').classList.remove('warning');
@@ -1971,6 +2017,111 @@ export function initTopomapper() {
       finally{cache.pending=false;}
     }
 
+    // --- ROUTE (GPX / KML / GeoJSON) ---
+    let routeCache=null;
+    function projectedRoute(){
+      if(!state.route||!state.renderBbox)return [];
+      const key=JSON.stringify([state.routeVersion,state.renderBbox,state.wMm,state.hMm,state.shape]);
+      if(routeCache?.key!==key)routeCache={key,lines:projectRoutes(state,state.route.lines)};
+      return routeCache.lines;
+    }
+    function routeDxf(tile){
+      if(!state.route?.style.enabled)return null;
+      const lines=projectedRoute();
+      return {color:state.route.style.color,lines:tile?clipLinesToRect(lines,tile):lines};
+    }
+    function routeGeoJson(){
+      return {type:'FeatureCollection',features:(state.route?.lines??[]).map(line=>({type:'Feature',properties:{},
+        geometry:{type:'LineString',coordinates:line.map(([lat,lon])=>[lon,lat])}}))};
+    }
+    // isStyleLoaded() also stays false while tiles load, so try first and
+    // retry once the map settles if the style itself is not ready yet.
+    let routeRetry=false;
+    function syncRouteOnMap(){
+      try{drawRouteOnMap();}
+      catch{
+        if(routeRetry)return;
+        routeRetry=true;
+        map.once('idle',()=>{routeRetry=false;try{drawRouteOnMap();}catch{}});
+      }
+    }
+    // Large tracks are expensive to resend, so only new geometry goes out.
+    let mapRouteVersion=-1;
+    function drawRouteOnMap(){
+      const style=state.route?.style??DEFAULT_ROUTE_STYLE,source=map.getSource('user-route');
+      if(!source){map.addSource('user-route',{type:'geojson',data:routeGeoJson()});mapRouteVersion=state.routeVersion;}
+      else if(mapRouteVersion!==state.routeVersion){source.setData(routeGeoJson());mapRouteVersion=state.routeVersion;}
+      if(!map.getLayer('user-route-casing'))map.addLayer({id:'user-route-casing',type:'line',source:'user-route',
+        layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#ffffff','line-width':6,'line-opacity':.85}});
+      if(!map.getLayer('user-route'))map.addLayer({id:'user-route',type:'line',source:'user-route',
+        layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':style.color,'line-width':3.5}});
+      map.setPaintProperty('user-route','line-color',style.color);
+    }
+    function updateRouteUi(){
+      const route=state.route;
+      $('routeActions').hidden=!route;
+      $('routeStyleGroup').hidden=!route;
+      if(!route){$('routeSummary').textContent='';return;}
+      const {km,climbMetres,points}=route.stats;
+      $('routeSummary').textContent=`${route.name} · ${km.toLocaleString(undefined,{maximumFractionDigits:1})} km`+
+        (climbMetres?` · ${climbMetres.toLocaleString()} m climb`:'')+` · ${points.toLocaleString()} points`;
+      $('routeShow').checked=route.style.enabled;
+      $('routeColor').value=route.style.color;$('routeColorDot').style.background=route.style.color;
+      $('routeWidth').value=route.style.width;$('routeWidthVal').value=route.style.width.toFixed(2);
+      $('routeOpacity').value=route.style.opacity;$('routeOpacityVal').value=route.style.opacity+'%';
+    }
+    function routeChanged({geometry=false,color=false}={}){
+      if(geometry){state.routeVersion=(state.routeVersion??0)+1;routeCache=null;modelWorkflow.setRoute(!!state.route);}
+      updateRouteUi();
+      if(geometry||color)syncRouteOnMap();
+      if(state.terrainData)markPreviewDirty();
+    }
+    function fitRoute(){
+      const bounds=state.route&&routeBounds(state.route.lines);
+      // Short courses such as race tracks need more zoom than the example areas.
+      if(bounds)map.fitBounds([[bounds.sw.lng,bounds.sw.lat],[bounds.ne.lng,bounds.ne.lat]],{padding:state.framePadding||0,maxZoom:16.5,duration:0});
+    }
+    // A running area job reads the route; changing it would cancel the job.
+    function useRoute(text,fileName,{frame=false}={}){
+      if(activeJob)throw new Error('Wait until the current area has finished loading.');
+      const parsed=parseRouteFile(text,fileName);
+      state.route={...parsed,style:{...(state.route?.style??DEFAULT_ROUTE_STYLE),enabled:true}};
+      routeChanged({geometry:true});
+      // Without a loaded area, frame the route right away. Otherwise keep
+      // the loaded map and let the user choose Fit frame to route.
+      if((frame||!state.terrainData)&&!choosingLayers)fitRoute();
+    }
+    $('routeFile').addEventListener('change',async event=>{
+      const file=event.currentTarget.files?.[0];
+      event.currentTarget.value='';
+      if(!file)return;
+      try{
+        if(file.size>25*1024*1024)throw new Error('The route file is larger than 25 MB.');
+        useRoute(await file.text(),file.name);
+      }catch(error){
+        $('routeSummary').textContent=error.message;
+      }
+    },{signal:lifetime.signal});
+    document.querySelectorAll('[data-sample-route]').forEach(button=>button.addEventListener('click',async()=>{
+      const sample=SAMPLE_ROUTES[button.dataset.sampleRoute];
+      button.disabled=true;
+      try{
+        const response=await fetch(sample.url,{signal:lifetime.signal});
+        if(!response.ok)throw new Error('The example route could not be loaded.');
+        // An example picks its own area, so always frame it.
+        useRoute(await response.text(),sample.file,{frame:true});
+      }catch(error){
+        if(error.name!=='AbortError')$('routeSummary').textContent=error.message||'The example route could not be loaded.';
+      }finally{button.disabled=false;}
+    },{signal:lifetime.signal}));
+    $('routeFit').onclick=()=>{if(!activeJob&&!choosingLayers)fitRoute();};
+    $('routeRemove').onclick=()=>{if(activeJob)return;state.route=null;routeChanged({geometry:true});};
+    $('routeShow').onchange=event=>{if(state.route){state.route.style.enabled=event.currentTarget.checked;routeChanged();}};
+    $('routeColor').oninput=event=>{if(state.route){state.route.style.color=event.currentTarget.value;routeChanged({color:true});}};
+    $('routeWidth').oninput=event=>{if(state.route){state.route.style.width=Number(event.currentTarget.value);routeChanged();}};
+    $('routeOpacity').oninput=event=>{if(state.route){state.route.style.opacity=Number(event.currentTarget.value);routeChanged();}};
+    map.on('styledata',()=>{if(state.route)syncRouteOnMap();});
+
     function buildSvgMarkup(drawing,{ includeBackground = true, gradient = null, includeFrame = true, vectorExport = false, guides=false, tile=null } = {}) {
       const {wMm,hMm}=state;
       let svg = `<svg id="prevSvg" width="${tile?.width??wMm}mm" height="${tile?.height??hMm}mm" viewBox="${tile?.x??0} ${tile?.y??0} ${tile?.width??wMm} ${tile?.height??hMm}" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape">`;
@@ -2071,7 +2222,21 @@ export function initTopomapper() {
         }
       };
 
-      const artwork = state.layerOrder.slice().reverse().map(key=>layers[key]?.() ?? '').join('');
+      layers.route = () => {
+        const route=state.route;
+        if(!route?.style.enabled)return '';
+        // Sheets of a multi-plate SVG get only their own piece of the route.
+        const lines=tile&&vectorExport?clipLinesToRect(projectedRoute(),tile):projectedRoute();
+        if(!lines.length)return '';
+        let out=`<g id="route" inkscape:groupmode="layer" inkscape:label="Route" stroke="${route.style.color}" stroke-width="${route.style.width}" stroke-opacity="${toUnitOpacity(route.style.opacity)}" fill="none" stroke-linecap="round" stroke-linejoin="round">`;
+        for(const line of lines)out+=`<path d="${routePath(line)}"/>`;
+        return out+'</g>';
+      };
+      // The route draws above every map layer and below place names when
+      // those are on top.
+      const order=state.layerOrder.slice().reverse();
+      order.splice(order.at(-1)==='labels'?order.length-1:order.length,0,'route');
+      const artwork = order.map(key=>layers[key]?.() ?? '').join('');
       if(!tile && vectorExport && !includeFrame && !includeBackground && !gradient && !/<(?:path|text)\b/.test(artwork)) {
         throw new Error('No visible features to export.');
       }
@@ -2088,7 +2253,7 @@ export function initTopomapper() {
     }
 
     async function renderSVG(signal,onProgress) {
-      if(disposed||!state.terrainData)return;
+      if(disposed||!state.terrainData||outputMode!=='2d')return;
       const revision=++previewDrawingRevision;
       try{
         const {data:drawing}=await preparedDrawing(signal);
@@ -2135,16 +2300,11 @@ export function initTopomapper() {
         if(format==='dxf'){
           const {writeDrawingDxf}=await import('./dxf.js');
           const file=writeDrawingDxf(piece,{height:tile.height,tile,frame:$('vectorFrame').checked,contours:state.contour,
-            styles:state.mapFeatures,labels:state.mapFeatures.labels.enabled?piece.labels.map(place=>({...place,size:getLabelSize(place)})):[]});
+            styles:state.mapFeatures,labels:state.mapFeatures.labels.enabled?piece.labels.map(place=>({...place,size:getLabelSize(place)})):[],route:routeDxf(tile)});
           return file.frameOnly&&!$('vectorFrame').checked?null:new Blob([file.dxf]);
         }
         let gradient=null;
-        if(state.png.layered){
-          const scale=Math.min(4,1200/Math.max(tile.width,tile.height));
-          const relief=await reliefCanvas(Math.max(2,Math.round(tile.width*scale)),Math.max(2,Math.round(tile.height*scale)),
-            Math.round(255*toUnitOpacity(state.png.gradientOpacity)),signal,tile);
-          gradient=relief?.toDataURL('image/png')??null;
-        }
+        if(state.png.layered)gradient=await exportReliefDataUrl(signal,tile);
         if(format==='svg'){
           const options={tile,gradient,vectorExport:true,includeBackground:$('svgBackground').checked,includeFrame:$('vectorFrame').checked};
           // A label can straddle the join. Keep both clipped portions as
@@ -2172,7 +2332,7 @@ export function initTopomapper() {
     $('btnSVG').onclick=()=>runExportFlow('SVG',async(onSave,signal,progress)=>{
       if(tiled(state.layout))return exportSheets('svg',await preparedDrawing(signal),onSave,signal,progress);
       const {data:drawing}=await preparedDrawing(signal);
-      const gradient=state.png.layered?await getLayeredPreviewDataUrl(signal):null;
+      const gradient=state.png.layered?await exportReliefDataUrl(signal):null;
       const svg=buildSvgMarkup(drawing,{gradient,includeBackground:$('svgBackground').checked,
         includeFrame:$('vectorFrame').checked,vectorExport:true});
       await onSave();
@@ -2183,7 +2343,7 @@ export function initTopomapper() {
       if(tiled(state.layout))return exportSheets('dxf',await preparedDrawing(signal),onSave,signal,progress);
       const {data:drawing,workerKey}=await preparedDrawing(signal);
       const options={height:state.hMm,frame:$('vectorFrame').checked,contours:state.contour,styles:state.mapFeatures,
-        labels:state.mapFeatures.labels.enabled?drawing.labels.map(place=>({...place,size:getLabelSize(place)})):[]};
+        labels:state.mapFeatures.labels.enabled?drawing.labels.map(place=>({...place,size:getLabelSize(place)})):[],route:routeDxf()};
       let file;
       try{
         // The worker that prepared the drawing normally still has it. Send
@@ -2208,7 +2368,7 @@ export function initTopomapper() {
       if(layered&&!state.terrainData)throw new Error('Generate an area before exporting a layered PNG.');
       const {data:drawing}=await preparedDrawing(signal);
       const artwork=buildSvgMarkup(drawing,{includeBackground:!layered,includeFrame:false});
-      const payload={width,height,state:reliefState(),background:state.theme.background,layered,
+      const payload={width,height,state:reliefState(),background:state.theme.background,layered,reliefEdge:reliefEdge(),
         alpha:Math.round(255*toUnitOpacity(state.png.gradientOpacity)),blend:getCanvasBlendMode(state.png.blend)};
       const {decodePngArtwork,renderPrintPng}=await import('./png-render.js');
       let file,bitmap;
@@ -2246,7 +2406,10 @@ export function initTopomapper() {
         finishLayerChoice();$('areaHeading').focus();return;
       }
       if(target==='format'||target==='layers'){
-        chooseOutput(previewing||(!choosingLayers&&target==='layers'&&!!state.terrainData),target);return;
+        // From the area view, keep the loaded layer choice but use the area
+        // and frame currently on the map, as the Format and Continue steps do.
+        const keepLayers=!previewing&&!choosingLayers&&target==='layers'&&!!state.terrainData;
+        chooseOutput(previewing,target,keepLayers?{mode:outputMode,layers:selectedLayers(state)}:null);return;
       }
       if(!state.terrainData)return;
       if(choosingLayers)finishLayerChoice();
@@ -2259,9 +2422,13 @@ export function initTopomapper() {
       void generateArea(request);
     };
     document.addEventListener('keydown', event => {
-      if(choosingLayers)return;
+      if(choosingLayers||event.key!=='Escape'||event.defaultPrevented)return;
       if(!$('modal').classList.contains('open')) return;
-      if(event.key === 'Escape' && !workspaceStatus.busy()) closePreview();
+      // Escape belongs to an open dialog or menu before it closes the preview.
+      if(document.querySelector('dialog[open]'))return;
+      const menu=document.querySelector('details.workspace-more[open]');
+      if(menu){menu.open=false;menu.querySelector('summary')?.focus();return;}
+      if(!workspaceStatus.busy()) closePreview();
     }, {signal:lifetime.signal});
     function save(b, n) {
       if(!b || b.size === 0) throw new Error('The export was empty. Please retry.');

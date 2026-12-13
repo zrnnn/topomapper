@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createMapTileSession,loadMapTiles} from '../src/lib/map-tiles.js';
+import {createMapTileSession,loadMapTiles,jsonLength} from '../src/lib/map-tiles.js';
 import {areaPlan} from '../src/lib/area-plan.js';
 const bounds={sw:{lat:0,lng:0},ne:{lat:.05,lng:.05}};
 test('Initial tiles cover the whole selection and each is at most nine square km',()=>{
@@ -68,4 +68,20 @@ test('A narrow corridor gets full coverage in the long direction without tiny cr
   assert.ok(session.pending.every(t=>t.bounds.sw.lat===0&&t.bounds.ne.lat===.006));
   assert.deepEqual(session.pending.at(-1).bounds.ne,bounds.ne);
   assert.ok(session.pending.every(t=>areaPlan(t.bounds).km2<=9));
+});
+
+test('Retained map data size is estimated without serializing each element',()=>{
+  const exact=[{},[],{type:'way',id:123,nodes:[1,22,-333],tags:{name:'Spree "Ufer"'.replace(/"/g,''),area:true,layer:null,bridge:false}},
+    {a:[],b:{},skip:undefined},[undefined,null,0]];
+  for(const value of exact)assert.equal(jsonLength(value),JSON.stringify(value).length);
+  // Overpass coordinates have at most seven decimals and count as full width, so the estimate never undercounts them.
+  const way={type:'way',id:987654321,geometry:Array.from({length:50},(_,i)=>({lat:+(52.5+i*1.234567e-5).toFixed(7),lon:+(-13.4-i*7.654321e-6).toFixed(7)}))};
+  const actual=JSON.stringify(way).length;
+  assert.ok(jsonLength(way)>=actual && jsonLength(way)<=actual*1.1);
+});
+
+test('JSON size estimate counts escaped characters',async()=>{
+  const {jsonLength}=await import('../src/lib/map-tiles.js');
+  const value={name:'Say "hi"\\\n\t'};
+  assert.ok(jsonLength(value)>=JSON.stringify(value).length);
 });

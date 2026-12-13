@@ -1,4 +1,14 @@
 // A native modal keeps the workflow and both workspaces inert during loading.
+// A rough, honest range up front: starting estimates vary with provider
+// speed, caches and building density, so show a span rather than a number.
+export function expectationText(seconds){
+  if(!(seconds>0)||!Number.isFinite(seconds))return 'This can take a while for large areas, cities and 3D models.';
+  const label=value=>value<55?Math.max(10,Math.round(value/10)*10)+' s':Math.max(1,Math.round(value/60))+' min';
+  const low=label(seconds*.6),high=label(seconds*1.8);
+  if(seconds<20)return 'This usually takes a few seconds.';
+  return 'This can take a while · usually '+(low===high?'about '+low:low+'–'+high)+'.';
+}
+
 export function workflowAvailability({ready=false,busy=false,exportBusy=false,view='area',step='2',wizard='area'}={}){
   const steps=['area','format','layers','preview','export'];
   const current=view==='preview'?(step==='3'?'export':'preview'):wizard;
@@ -56,6 +66,12 @@ export function createWorkspaceStatus(root=document){
       const timing=remaining>0
         ? '~'+timeLabel(remaining)+(overall?' left':' left in batch')
         : seconds+' s elapsed'+(searchSeconds?` · Building search up to ${timeLabel(searchSeconds)}`:'');
+      const hint=card.querySelector('[data-activity-hint]');
+      if(hint){
+        const text=current.state==='loading'?expectationText(current.expectedSeconds):'';
+        hint.hidden=!text;
+        if(hint.textContent!==text)hint.textContent=text;
+      }
       card.querySelector('[data-activity-value]').textContent=[known?`${Math.round(percent)}%`:'',current.state==='loading'?timing:''].filter(Boolean).join(' · ');
       bar.setAttribute('aria-label',(current.title||'Current operation')+(current.state==='loading'?(known?(overall?' — overall progress':' — stage progress'):' — progress unknown'):''));
     }
@@ -69,7 +85,8 @@ export function createWorkspaceStatus(root=document){
   visibility();
   return {busy:()=>card.open,focus(key){last=jobs.get(key)||last;render();},clear(key){jobs.delete(key);last=[...jobs.values()].sort((a,b)=>b.sequence-a.sequence)[0];render();},update(key,value){
     const previous=jobs.get(key),continuing=previous?.state==='loading',now=Date.now();
-    const job={...value,state:value.state||'loading',started:continuing?previous.started:now,updatedAt:now,token:continuing?previous.token:Symbol(),sequence:++sequence};
+    const job={...value,state:value.state||'loading',started:continuing?previous.started:now,updatedAt:now,token:continuing?previous.token:Symbol(),sequence:++sequence,
+      expectedSeconds:value.expectedSeconds??(continuing?previous.expectedSeconds:undefined)};
     jobs.set(key,job);last=job;render();
   },navigation(options){
     const availability=workflowAvailability(options);

@@ -93,16 +93,17 @@ export async function renderReliefPixels(state,{width,height,alpha,tile,pause=()
     let color = bandColors[band];
     const lower = boundaries[band];
     const upper = boundaries[band + 1];
-    const bandSpan = Math.max(upper - lower, 1e-6);
-    const blendWindow = Math.min(0.04, bandSpan * 0.35);
+    // Heights are metres above the grid minimum. Blend a small share of each
+    // band so adjacent colors meet at 50% exactly on the contour level.
+    const blendWindow = Math.max(upper - lower, 0) * 0.08;
     if(blendWindow > 0) {
       if(band > 0) {
         const t = smoothstep((zNorm - lower) / blendWindow);
-        color = mixColor(bandColors[band - 1], color, t);
+        color = mixColor(bandColors[band - 1], color, 0.5 + 0.5 * t);
       }
       if(band < bandColors.length - 1) {
         const t = smoothstep((upper - zNorm) / blendWindow);
-        color = mixColor(color, bandColors[band + 1], 1 - t);
+        color = mixColor(color, bandColors[band + 1], 0.5 - 0.5 * t);
       }
     }
     return { band, color };
@@ -148,7 +149,9 @@ export async function renderReliefPixels(state,{width,height,alpha,tile,pause=()
   }
 
 
-  const boundaries=[range.minNorm,...getContourLevels(range.minNorm,range.maxNorm),range.maxNorm];
+  // Use the drawn contour levels so color steps meet the contour lines, also
+  // where a circle or hexagon frame excludes the terrain extremes.
+  const boundaries=[range.minNorm,...getContourLevels().filter(level=>level>range.minNorm&&level<range.maxNorm),range.maxNorm];
   const bandColors=[];
   for(let i=0;i<boundaries.length-1;i++){
     const mean=(boundaries[i]+boundaries[i+1])/2;

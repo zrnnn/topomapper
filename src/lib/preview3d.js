@@ -40,7 +40,7 @@ export function createModelPreview(container,onZoom=()=>{}) {
   scene.add(new THREE.HemisphereLight(0xfffcf4,0xa8aba0,1.67));
   const light=new THREE.DirectionalLight(0xfff8ea,2.14);
   light.castShadow=true;
-  const shadowSize=container.clientWidth<700?512:1024;
+  const shadowSize=container.clientWidth<700?1024:2048;
   light.shadow.radius=shadowSize*(blurShadows ? .009 : .006);
   light.shadow.mapSize.set(shadowSize,shadowSize);
   scene.add(light,light.target);
@@ -139,7 +139,9 @@ export function createModelPreview(container,onZoom=()=>{}) {
       light.position.set(-.7,-.85,1.45).normalize().multiplyScalar(3*r).add(center);
       Object.assign(light.shadow.camera,{left:-r,right:r,top:r,bottom:-r,near:r,far:5*r});
       light.shadow.camera.updateProjectionMatrix();
-      light.shadow.normalBias=r*.00028;
+      // Offset by about 1.5 shadow texels (2r/shadowSize each). A smaller
+      // offset makes sloped terrain shadow itself in stripes (shadow acne).
+      light.shadow.normalBias=3*r/shadowSize;
       light.shadow.bias=-.00006;
       floor.position.set(center.x,center.y,geometry.boundingBox.min.z-THREE.MathUtils.clamp(r*.012,.6,2.4));
       floor.scale.setScalar(52*r);

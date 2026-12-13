@@ -23,3 +23,12 @@ test('DXF preserves the last corner of both implicit and explicitly closed rings
 test('XML keeps accented names and supplementary characters while filtering invalid controls',()=>{
   assert.equal(escapeXml('München\u0001 & <🌍>'),'München &amp; &lt;🌍&gt;');
 });
+
+test('DXF layer colors accept every editor color notation', async () => {
+  const {dxfTrueColor} = await import('../src/lib/dxf.js');
+  assert.equal(dxfTrueColor('#336699'), 0x336699);
+  assert.equal(dxfTrueColor('#369'), 0x336699);
+  assert.equal(dxfTrueColor('rgb(51, 102, 153)'), 0x336699);
+  assert.equal(dxfTrueColor('rgba(51,102,153,0.5)'), 0x336699);
+  assert.equal(dxfTrueColor('navy'), null);
+});

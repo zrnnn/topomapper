@@ -7,7 +7,58 @@ function coordinate(value, limit){
   return Number.isFinite(number) && Math.abs(number)<=limit?number:null;
 }
 
+// Photon (komoot) indexes the same OpenStreetMap data. It only answers
+// when Nominatim is throttled, unreachable or unreadable, so the primary
+// service keeps its policy-friendly single request per search.
+// A Nominatim rate limit is honoured even while Photon answers: searches
+// until then go to Photon only.
+let nominatimPause=null;
 export async function findPlaces(query, signal, fetchImpl=fetch){
+  let failure;
+  if(nominatimPause && nominatimPause.until>Date.now()){
+    failure=Object.assign(new Error(nominatimPause.message),{retryMs:nominatimPause.until-Date.now()});
+  }else{
+    nominatimPause=null;
+    try{return await searchNominatim(query,signal,fetchImpl);}
+    catch(error){
+      signal.throwIfAborted();
+      if(error.retryMs)nominatimPause={until:Date.now()+error.retryMs,message:error.message};
+      failure=error;
+    }
+  }
+  try{return await searchPhoton(query,signal,fetchImpl);}
+  catch{signal.throwIfAborted();throw failure;}
+}
+async function searchPhoton(query,signal,fetchImpl){
+  const requestSignal=AbortSignal.any([signal,AbortSignal.timeout(8000)]);
+  const url=new URL('https://photon.komoot.io/api/');
+  url.search=new URLSearchParams({q:query,limit:'5'});
+  const response=await fetchImpl(url,{signal:requestSignal,credentials:'omit'});
+  if(!response.ok){void response.body?.cancel().catch(()=>{});throw new Error('HTTP '+response.status);}
+  const data=JSON.parse(new TextDecoder().decode(await readBounded(response,{maxBytes:128*1024,signal:requestSignal})));
+  if(!Array.isArray(data?.features))throw new Error('Unexpected reply');
+  const matches=[];
+  for(const feature of data.features){
+    const geometry=feature?.geometry,p=feature?.properties??{};
+    const [lon,lat]=Array.isArray(geometry?.coordinates)?geometry.coordinates.map((v,i)=>coordinate(v,i?85.05112878:180)):[];
+    // Address points carry no name, only street and house number.
+    const name=p.name??[p.street,p.housenumber].filter(v=>typeof v==='string'&&v.trim()).join(' ');
+    const parts=[name,p.city!==name?p.city:null,p.state,p.country].filter(v=>typeof v==='string'&&v.trim());
+    const label=[...new Set(parts)].slice(0,3).join(', ').slice(0,300);
+    if(lon==null || lat==null || !label)continue;
+    let bounds=null;
+    // Photon extents are [west, north, east, south].
+    if(Array.isArray(p.extent) && p.extent.length===4){
+      const [w,n,e,s]=p.extent.map((v,i)=>coordinate(v,i%2?85.05112878:180));
+      if([s,n,w,e].every(Number.isFinite) && s<n && w<e && s<=lat && lat<=n && w<=lon && lon<=e)bounds=[[w,s],[e,n]];
+    }
+    matches.push({label,center:[lon,lat],bounds});
+    if(matches.length===5)break;
+  }
+  if(data.features.length && !matches.length)throw new Error('No usable coordinates');
+  return matches;
+}
+async function searchNominatim(query, signal, fetchImpl){
   const timeout=AbortSignal.timeout(8000);
   const requestSignal=AbortSignal.any([signal,timeout]);
   const url=new URL('https://nominatim.openstreetmap.org/search');

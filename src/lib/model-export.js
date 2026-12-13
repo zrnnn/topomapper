@@ -17,7 +17,7 @@ export async function exportModel(model,format) {
     points=fileMeshPositions(mesh);
     faces=meshRows(mesh,'triangles');
   }
-  const warning=mesh.precisionWarning?'Some exported edges meet at the same coordinates. Check for a repair notice in your reader or download 3MF.':'';
+  const warning=mesh.precisionWarning?(mesh.unrepairedFaces?`${mesh.unrepairedFaces} zero-area face${mesh.unrepairedFaces===1?'':'s'} could not be repaired. `:'')+'Some exported edges meet at the same coordinates. Check for a repair notice in your reader or download 3MF.':'';
   if(format==='obj'){
     const credits=model.credits?'# '+model.credits.replace(/[\r\n]/g,' ')+'\n':'';
     const chunks=[`# Topomapper · millimetres · fused geometry\n# ${EXPORT_NOTICE}\n`,credits,

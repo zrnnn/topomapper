@@ -23,6 +23,7 @@
   import { describeError } from '$lib/operation-status';
   import { DESIGN_PRESETS } from '$lib/presets';
   import { MODEL_PRESETS,MODEL_LAYERS,ULTRA_MESH_RESOLUTION } from '$lib/model-settings';
+  import { SAMPLE_ROUTES } from '$lib/sample-routes';
   import WorkflowChrome from '$lib/WorkflowChrome.svelte';
   import WorldBuilding from '$lib/WorldBuilding.svelte';
   import {LAYER_CHOICES} from '$lib/layer-selection.js';
@@ -38,8 +39,10 @@
     guideDialog.showModal();
   }
   function bindGuideKeyboard(event){
+    const guide=event.currentTarget.contentDocument;
+    guide?.documentElement.classList.add('embedded');
     // Key events inside the guide document do not bubble out to the dialog.
-    event.currentTarget.contentDocument?.addEventListener('keydown',key=>{
+    guide?.addEventListener('keydown',key=>{
       if(key.key==='Escape'&&!key.defaultPrevented){
         key.preventDefault();
         guideDialog.close();
@@ -125,6 +128,7 @@
       <div class="step-intro">
         <h1 id="areaHeading" tabindex="-1">Choose an area</h1>
         <p>Search for a place or try an example. Drag and zoom until the bright frame holds the ground you want to make.</p>
+        <p class="device-notice" role="note">Topomapper is built for desktop browsers. On this device, large areas, 3D models and high-resolution downloads are limited.</p>
         <p class="use-notice">For noncommercial projects. <a href={base + '/terms.txt'} target="_blank" rel="noopener noreferrer">Use terms</a></p>
       </div>
       <div class="group">
@@ -167,6 +171,29 @@
               <div><label class="ui-label" for="dimH">Map height (mm)</label><input type="number" id="dimH" min="50" max="300" value="140" data-tooltip="Sets the physical height of the exported map."></div>
             </div>
             <p id="tileSummary" class="status-text" aria-live="polite" hidden></p>
+          </div>
+        </div>
+      </details>
+
+      <details class="accordion" id="routeControls">
+        <summary>Route (GPX, KML, GeoJSON)</summary>
+        <div class="accordion-body">
+          <div class="group">
+            <p class="control-help">Add a hike, ride or race course. It is drawn above the map and printed as a raised line in 3D. The file stays in your browser.</p>
+            <label class="btn-secondary route-file"><input id="routeFile" type="file" accept=".gpx,.kml,.geojson,.json,application/gpx+xml,application/vnd.google-earth.kml+xml,application/geo+json" /> Choose route file</label>
+            <div class="route-samples" aria-label="Example routes">
+              <span class="ui-label">Or try an example route</span>
+              <div class="route-actions">
+                {#each Object.entries(SAMPLE_ROUTES) as [key,sample]}
+                  <button type="button" class="btn-secondary" data-sample-route={key}>{sample.name} · {sample.subtitle}</button>
+                {/each}
+              </div>
+            </div>
+            <p id="routeSummary" class="status-text" role="status" aria-live="polite"></p>
+            <div class="route-actions" id="routeActions" hidden>
+              <button type="button" class="btn-secondary" id="routeFit">Fit frame to route</button>
+              <button type="button" class="btn-secondary" id="routeRemove">Remove route</button>
+            </div>
           </div>
         </div>
       </details>
@@ -270,6 +297,7 @@
   <WorldBuilding />
   <h2 id="activityTitle" data-activity-title role="status">Loading map</h2>
   <p data-activity-value></p>
+  <p class="activity-hint" data-activity-hint hidden></p>
   <progress max="100" aria-label="Current operation progress"></progress>
   <div class="activity-actions">
     <button id="cancelLoading" data-activity-cancel class="btn-secondary" type="button">Cancel</button>
@@ -403,6 +431,15 @@
               <input type="text" id="lineColorText" placeholder="#D7E3FF or rgb(215,227,255)" style="flex:1">
             </div>
           </div>
+        </div>
+
+        <div class="group" id="routeStyleGroup" hidden>
+          <h3 class="inspector-heading">Route</h3>
+          <p class="control-help">Drawn above every map layer.</p>
+          <label class="check-row"><input id="routeShow" type="checkbox" checked /> Show route</label>
+          <div class="cust-row"><span style="margin:0" class="ui-label">Color</span><div class="color-dot" id="routeColorDot" style="background:#D9480F"><input type="color" id="routeColor" value="#D9480F"></div></div>
+          <div class="cust-row"><span style="margin:0" class="ui-label">Line Width (mm)</span><input type="range" id="routeWidth" min="0.2" max="3" step="0.05" value="0.8"><output id="routeWidthVal" for="routeWidth" style="font-size:11px;width:46px;text-align:right;">0.8</output></div>
+          <div class="cust-row"><span style="margin:0" class="ui-label">Opacity (%)</span><input type="range" id="routeOpacity" min="10" max="100" step="1" value="100"><output id="routeOpacityVal" for="routeOpacity" style="font-size:11px;width:46px;text-align:right;">100%</output></div>
         </div>
 
         <div class="group">
@@ -720,7 +757,7 @@
 
 
       <details class="source-details"><summary>Loading details</summary><p id="loadMetrics" class="status-text">Waiting for area data.</p><span class="status-text">Building and tile sources include Overture Maps Foundation, OpenFreeMap / OpenMapTiles and VersaTiles / Shortbread. Map data © OpenStreetMap contributors.</span></details>
-      <details class="source-details"><summary>Data sources & credits</summary><div class="status-text">Data: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener noreferrer">Mapzen terrain source credits</a> · <a href="https://mapterhorn.com/attribution/" target="_blank" rel="noopener noreferrer">Mapterhorn terrain credits</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>. <a href={base + '/landmark-credits.txt'} target="_blank" rel="noopener noreferrer">Giza scan authors and licenses</a>. <a href="https://docs.overturemaps.org/attribution/" target="_blank" rel="noopener noreferrer">Overture Maps credits</a>. Keep source credits with published exports.</div></details>
+      <details class="source-details"><summary>Data sources & credits</summary><div class="status-text">Data: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener noreferrer">Mapzen terrain source credits</a> · <a href="https://mapterhorn.com/attribution/" target="_blank" rel="noopener noreferrer">Mapterhorn terrain credits</a> (also served by VersaTiles) · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>. <a href={base + '/landmark-credits.txt'} target="_blank" rel="noopener noreferrer">Giza scan authors and licenses</a>. <a href="https://docs.overturemaps.org/attribution/" target="_blank" rel="noopener noreferrer">Overture Maps credits</a>. Place search: Nominatim, with Photon by komoot as fallback. Keep source credits with published exports.</div></details>
 
 
       </div>
