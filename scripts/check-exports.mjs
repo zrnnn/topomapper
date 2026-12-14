@@ -6,6 +6,16 @@ import {join} from 'node:path';
 import {chromium} from 'playwright-core';
 import JSZip from 'jszip';
 
+// The app checks Overpass mirrors with a one-node query before the first
+// real request. Answer it like a healthy server so each scenario still
+// exercises the responses of the real map queries.
+function answerMirrorCheck(route){
+  const request=route.request();
+  if(request.method()!=='POST')return null;
+  const query=new URLSearchParams(request.postData()||'').get('data')||'';
+  return query.includes('node(1);out ids')?route.fulfill({json:{osm3s:{timestamp_osm_base:'2026-01-01T00:00:00Z'},elements:[]}}):null;
+}
+
 const url = process.env.TOPOMAPPER_URL || 'http://127.0.0.1:4173/topomapper/';
 const directory = process.env.EXPORT_DIR || await mkdtemp(join(tmpdir(), 'topomapper-exports-'));
 await mkdir(directory, {recursive:true});
@@ -45,6 +55,7 @@ try {
   let waterAvailable=false;
   const retryQueries=[];
   await context.route('**/*', async route => {
+    const mirrorCheck=answerMirrorCheck(route);if(mirrorCheck)return mirrorCheck;
     const request = route.request(), target = new URL(request.url());
     if(target.hostname==='3dmr.eu' && target.pathname==='/api/search/full')return route.fulfill({json:[]});
     if (target.origin === new URL(url).origin) return route.continue();
@@ -611,6 +622,7 @@ try {
   let releaseRoad;
   const hold=new Promise(resolve=>{releaseRoad=resolve;});
   await slowContext.route('**/*',async route=>{
+    const mirrorCheck=answerMirrorCheck(route);if(mirrorCheck)return mirrorCheck;
     const req=route.request(),target=new URL(req.url());
     if(target.hostname==='3dmr.eu' && target.pathname==='/api/search/full')return route.fulfill({json:[]});
     if(target.origin===new URL(url).origin)return route.continue();
@@ -771,6 +783,7 @@ try {
   const searchHold=new Promise(resolve=>{releaseSearch=resolve;});
   const elevationHold=new Promise(resolve=>{releaseElevation=resolve;});
   await recoveryContext.route('**/*',async route=>{
+    const mirrorCheck=answerMirrorCheck(route);if(mirrorCheck)return mirrorCheck;
     const req=route.request(),target=new URL(req.url());
     if(target.hostname==='3dmr.eu' && target.pathname==='/api/search/full')return route.fulfill({json:[]});
     if(target.origin===new URL(url).origin)return route.continue();
@@ -851,6 +864,7 @@ try {
   const heldTile=new Promise(resolve=>{releaseTile=resolve;});
   const tileStarted=new Promise(resolve=>{markTileStarted=resolve;});
   await interruptedContext.route('**/*',async route=>{
+    const mirrorCheck=answerMirrorCheck(route);if(mirrorCheck)return mirrorCheck;
     const target=new URL(route.request().url());
     if(target.hostname==='3dmr.eu' && target.pathname==='/api/search/full')return route.fulfill({json:[]});
     if(target.origin===new URL(url).origin)return route.continue();
