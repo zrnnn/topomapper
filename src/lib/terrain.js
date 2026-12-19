@@ -1,7 +1,8 @@
 // Mapzen Terrarium: https://github.com/tilezen/joerd/blob/master/docs/formats.md
+import {decodeElevationImage} from './terrain-image.js';
 import {batchProgress} from './operation-status.js';
 import {cachedBytes,cacheBytes} from './data-cache.js';
-import {readBounded,downloadDetail,downloadLedger,TERRAIN_TRANSFER_LIMIT} from './data-budget.js';
+import {readBounded,downloadDetail,downloadLedger,checkDownloadBudget,TERRAIN_TRANSFER_LIMIT} from './data-budget.js';
 import {TERRAIN_MIRRORS,tileAddress} from './map-providers.js';
 import {retryAfterMs,adaptiveLimit} from './request-retry.js';
 import {rankProviders} from './provider-probe.js';
@@ -43,9 +44,10 @@ async function request(url, options={}, fetchImpl=fetch) {
 // its own lane cap, so failover never piles every lane onto one mirror.
 const tileHosts=new Map();
 export const TERRAIN_HOST_LANES=4;
+const rateLimited=status=>status===429||status===406;
 const hostState=host=>{
-  if(!tileHosts.has(host))tileHosts.set(host,{latency:null,until:0,status:0,
-    lanes:adaptiveLimit({min:1,max:TERRAIN_HOST_LANES,initial:TERRAIN_HOST_LANES,throttled:error=>error.status===429||error.status>=500||
+  if(!tileHosts.has(host))tileHosts.set(host,{latency:null,until:0,limitedUntil:0,
+    lanes:adaptiveLimit({min:1,max:TERRAIN_HOST_LANES,initial:TERRAIN_HOST_LANES,throttled:error=>rateLimited(error.status)||error.status>=500||
       (!error.status&&!['AbortError','DataLimitError'].includes(error.name))})});
   return tileHosts.get(host);
 };
@@ -55,21 +57,27 @@ function chooseMirror(mirrors,tried){
     .filter(option=>!tried.has(option.template));
   const expected=({index,host})=>hostState(host).latency??(index?Infinity:0);
   const full=host=>hostState(host).lanes.active>=hostState(host).lanes.limit;
-  options.sort((a,b)=>Number(hostState(a.host).until>now)-Number(hostState(b.host).until>now)||
+  const paused=host=>Math.max(hostState(host).until,hostState(host).limitedUntil)>now;
+  options.sort((a,b)=>Number(paused(a.host))-Number(paused(b.host))||
     Number(full(a.host))-Number(full(b.host))||expected(a)-expected(b)||a.index-b.index);
   return options[0];
 }
-async function decodeImage(blob,tileSize=256) {
-  const bitmap=await createImageBitmap(blob, {colorSpaceConversion:'none', premultiplyAlpha:'none'});
-  try {
-    if(bitmap.width!==tileSize || bitmap.height!==tileSize) throw new Error('Invalid terrain tile.');
-    const canvas=new OffscreenCanvas(tileSize,tileSize), ctx=canvas.getContext('2d',{willReadFrequently:true});
-    ctx.drawImage(bitmap,0,0);
-    return ctx.getImageData(0,0,tileSize,tileSize).data;
-  } finally { bitmap.close(); }
+// Track only the source pixels contributing to the bilinear interpolation.
+// Transparent margins outside the selected area are harmless.
+function sampleAxis(start,end,count,tileSize){
+  const offsets=new Map();
+  const coords=Float64Array.from({length:count},(_,i)=>i===count-1?end:start+(end-start)*i/(count-1));
+  for(const coord of coords){
+    for(let p=Math.floor(coord);p<=Math.ceil(coord);p++){
+      const tile=Math.floor(p/tileSize);
+      if(!offsets.has(tile))offsets.set(tile,new Set());
+      offsets.get(tile).add(p%tileSize);
+    }
+  }
+  return {coords,offsets};
 }
 export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress=()=>{},budget,tileSize=256,maxZoom=15,source='Mapzen terrain',
-  mirrors=TERRAIN_MIRRORS.terrarium,canonical=mirrors[0],rank=null,fetchImpl=fetch,decode=decodeImage}={}) {
+  mirrors=TERRAIN_MIRRORS.terrarium,canonical=mirrors[0],rank=null,fetchImpl=fetch,decode=decodeElevationImage}={}) {
   validateBounds(bounds);
   const {sw,ne}=bounds, north=latitudeY(ne.lat), south=latitudeY(sw.lat);
   const west=(sw.lng+180)/360, east=(ne.lng+180)/360;
@@ -78,8 +86,8 @@ export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress
     const n=2**z,size=n*tileSize;
     const x0=Math.min(size-1,west*size),x1=Math.min(size-1,east*size);
     const y0=north*size,y1=Math.min(size-1,south*size);
-    return {size,x0,x1,y0,y1,left:Math.floor(x0/tileSize),right:Math.min(n-1,Math.floor((x1+1)/tileSize)),
-      top:Math.floor(y0/tileSize),bottom:Math.min(n-1,Math.floor((y1+1)/tileSize))};
+    return {x0,x1,y0,y1,left:Math.floor(x0/tileSize),right:Math.floor(Math.ceil(x1)/tileSize),
+      top:Math.floor(y0/tileSize),bottom:Math.floor(Math.ceil(y1)/tileSize)};
   };
   const targetZoom=zoom;
   let frame=extent(zoom);
@@ -88,7 +96,10 @@ export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress
   const maxTiles=Math.min(64,Math.floor(16*1024*1024/(tileSize*tileSize*4)));
   while(zoom>0&&(frame.right-frame.left+1)*(frame.bottom-frame.top+1)>maxTiles)frame=extent(--zoom);
   if(zoom<targetZoom)progress('Using lower-resolution elevation tiles to fit this frame within the terrain memory budget');
-  const {size,x0,x1,y0,y1,left,right,top,bottom}=frame;
+  const {x0,x1,y0,y1,left,right,top,bottom}=frame;
+  cols=Math.min(cols,Math.max(2,Math.ceil(x1-x0)+1));
+  rows=Math.min(rows,Math.max(2,Math.ceil(y1-y0)+1));
+  const xs=sampleAxis(x0,x1,cols,tileSize),ys=sampleAxis(y0,y1,rows,tileSize);
   const tilesAcross=right-left+1;
   const tiles=new Array(tilesAcross*(bottom-top+1)),jobs=[],cacheCandidates=[];
   const tileIndex=(x,y)=>(y-top)*tilesAcross+x-left;
@@ -101,6 +112,17 @@ export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress
     ...batchProgress(done,jobs.length,performance.now()-started)});
   report(`Requesting ${jobs.length} elevation ${jobs.length===1?'tile':'tiles'}…`);
   let ranked=null;
+  async function decodeTile(bytes,detail,x,y){
+    detail(`Decoding terrain tile · ${done}/${jobs.length} tiles ready`);
+    const pixels=await decode(new Blob([bytes],{type:tileSize===512?'image/webp':'image/png'}),tileSize);
+    if(pixels?.length!==tileSize*tileSize*4)throw new Error('Invalid terrain tile.');
+    for(const v of ys.offsets.get(y)??[])for(const u of xs.offsets.get(x)??[]){
+      if(pixels[(v*tileSize+u)*4+3]!==255){
+        throw Object.assign(new Error('Terrain coverage is incomplete in this area.'),{invalidTile:true});
+      }
+    }
+    return pixels;
+  }
   async function download(z,x,y,detail){
     // Ranking costs a request, so it waits until a tile is not in the cache.
     const order=rank?await (ranked??=rank(signal).catch(()=>mirrors)):mirrors;
@@ -115,29 +137,46 @@ export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress
       // Paused hosts sort last, so reaching one means every alternative was
       // tried or paused too. Only a rate limit forbids asking it anyway; an
       // outage pause must not turn a recovered network into a fallback grid.
-      if(state.until>Date.now()&&state.status===429){
-        errors.push(new Error(`${mirror.host}: elevation service paused · retry in ${Math.ceil((state.until-Date.now())/1000)} s`));
+      const pausedError=()=>new Error(`${mirror.host}: elevation service paused by rate limit · retry in ${Math.ceil((state.limitedUntil-Date.now())/1000)} s`);
+      if(state.limitedUntil>Date.now()){
+        errors.push(pausedError());
         continue;
       }
       try{
         const bytes=await state.lanes.run(async()=>{
+          // A different lane may have received Retry-After while we waited.
+          signal.throwIfAborted();
+          if(state.limitedUntil>Date.now())return null;
+          checkDownloadBudget(budget);
           const started=performance.now();
           detail(`Connecting to ${mirror.host} · terrain tiles`);
-          const bytes=await readBounded(await request(url,{signal,credentials:'omit'},fetchImpl),{signal,budget,maxBytes:2*1024*1024,
+          const response=await request(url,{signal,credentials:'omit'},fetchImpl).catch(error=>{
+            // Record the pause before releasing this lane. In-flight successes
+            // may clear an outage, but never a provider's rate limit.
+            if(rateLimited(error.status))state.limitedUntil=Math.max(state.limitedUntil,Date.now()+Math.max(30000,error.retryMs??0));
+            throw error;
+          });
+          const bytes=await readBounded(response,{signal,budget,maxBytes:2*1024*1024,
             onProgress:p=>detail(downloadDetail(url,p)+` · ${done}/${jobs.length} terrain tiles ready`)});
           const elapsed=performance.now()-started;
           state.latency=state.latency==null?elapsed:state.latency*.7+elapsed*.3;
           return bytes;
         },signal);
+        if(!bytes){errors.push(pausedError());continue;}
+        let pixels;
+        try{pixels=await decodeTile(bytes,detail,x,y);}
+        catch(error){
+          if(error.invalidTile)throw error;
+          throw Object.assign(new Error(`${mirror.host}: Image decoding failed for elevation tile.`),{invalidTile:true});
+        }
         state.until=0;
-        return bytes;
+        return {bytes,pixels};
       }catch(error){
         signal.throwIfAborted();
         // A size limit applies to every mirror of the same tile.
         if(error.name==='DataLimitError')throw error;
-        const wait=error.status===429?Math.max(30000,error.retryMs??0):error.status>=500||!error.status?Math.max(10000,error.retryMs??0):0;
-        if(wait&&Date.now()+wait>state.until)Object.assign(state,{until:Date.now()+wait,status:error.status??0});
-        errors.push(error.status?error:new Error(`${mirror.host}: elevation service unreachable`));
+        if(error.status>=500||!error.status)state.until=Math.max(state.until,Date.now()+Math.max(10000,error.retryMs??0));
+        errors.push(error.status||error.invalidTile?error:new Error(`${mirror.host}: elevation service unreachable`));
         if(mirrors.length>1)detail(`${errors.at(-1).message} · trying an equivalent terrain mirror`);
       }
     }
@@ -146,15 +185,16 @@ export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress
     // Mirrors serve identical bytes, so the canonical address is the cache identity.
     // The previous cache could include images with unusable elevation samples.
     const key='terrain-image-v3:'+tileAddress(canonical,z,x,y);
-    let bytes=await cachedBytes(key);
+    const cached=await cachedBytes(key,2*1024*1024);
     signal.throwIfAborted();
     const detail=text=>{if(!signal.aborted)report(text);};
-    const cached=!!bytes;
-    if(!cached)bytes=await download(z,x,y,detail);
-    else detail(`Using cached terrain · ${done}/${jobs.length} tiles ready`);
-    detail(`Decoding terrain tile · ${done}/${jobs.length} tiles ready`);
-    const pixels=await decode(new Blob([bytes],{type:tileSize===512?'image/webp':'image/png'}),tileSize);
-    if(!cached && candidateBytes+bytes.byteLength<=16*1024*1024){
+    if(cached){
+      detail(`Using cached terrain · ${done}/${jobs.length} tiles ready`);
+      try{return await decodeTile(cached,detail,x,y);}
+      catch{signal.throwIfAborted();detail('Cached elevation tile is damaged · requesting a fresh copy');}
+    }
+    const {bytes,pixels}=await download(z,x,y,detail);
+    if(candidateBytes+bytes.byteLength<=16*1024*1024){
       cacheCandidates.push({key,bytes});
       candidateBytes+=bytes.byteLength;
     }
@@ -178,20 +218,18 @@ export async function loadTiles(bounds, {rows=160, cols=160, fetchTile, progress
     throw error;
   }
   const sample=(x,y)=>{
-    x=Math.max(0,Math.min(size-1,x)); y=Math.max(0,Math.min(size-1,y));
     const pixels=tiles[tileIndex(Math.floor(x/tileSize),Math.floor(y/tileSize))];
     const i=((y%tileSize)*tileSize+x%tileSize)*4;
     if(!pixels || pixels[i+3]!==255) throw new Error('Terrain coverage is incomplete in this area.');
     return decodeTerrarium(pixels[i],pixels[i+1],pixels[i+2]);
   };
-  cols=Math.min(cols,Math.max(2,Math.ceil(x1-x0)+1));
-  rows=Math.min(rows,Math.max(2,Math.ceil(y1-y0)+1));
   const heights=new Float32Array(rows*cols);
   report(`Sampling elevation on a ${cols} × ${rows} grid…`);
   for(let r=0;r<rows;r++) for(let c=0;c<cols;c++) {
-    const x=x0+(x1-x0)*c/(cols-1), y=y0+(y1-y0)*r/(rows-1);
+    const x=xs.coords[c], y=ys.coords[r];
     const ix=Math.floor(x),iy=Math.floor(y),tx=x-ix,ty=y-iy;
-    heights[r*cols+c]=(sample(ix,iy)*(1-tx)+sample(ix+1,iy)*tx)*(1-ty)+(sample(ix,iy+1)*(1-tx)+sample(ix+1,iy+1)*tx)*ty;
+    const nx=Math.ceil(x),ny=Math.ceil(y);
+    heights[r*cols+c]=(sample(ix,iy)*(1-tx)+sample(nx,iy)*tx)*(1-ty)+(sample(ix,ny)*(1-tx)+sample(nx,ny)*tx)*ty;
   }
   const terrain=normalizeTerrain(heights,rows,cols,`${source} · ${cols} × ${rows} samples`);
   checkTerrainJumps(terrain,bounds);

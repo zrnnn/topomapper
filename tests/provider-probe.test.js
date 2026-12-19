@@ -161,6 +161,36 @@ test('Adaptive lanes grow after quick successes, halve after throttling and neve
 const n=1024,alps={sw:{lat:yLatitude(364/n)+1e-6,lng:536/n*360-180+1e-6},ne:{lat:yLatitude(360/n)-1e-6,lng:540/n*360-180-1e-6}};
 const flatTile=size=>{const pixels=new Uint8ClampedArray(size*size*4);for(let i=0;i<pixels.length;i+=4){pixels[i]=128;pixels[i+3]=255;}return pixels;};
 
+test('A damaged cache entry and an undecodable HTTP 200 recover on the next mirror and stay repaired offline',async()=>{
+  const mirrors=['https://bad-image.dem.test/{z}/{x}/{y}.png','https://valid-image.dem.test/{z}/{x}/{y}.png'];
+  await cacheBytes('terrain-image-v3:https://bad-image.dem.test/0/0/0.png',Uint8Array.of(0));
+  const sent=[];
+  const options={mirrors,rows:2,cols:2,maxZoom:0,fetchImpl:async url=>{
+    sent.push(new URL(url).hostname);
+    return new Response(Uint8Array.of(sent.length===2?1:0));
+  },decode:async blob=>{
+    if(!(new Uint8Array(await blob.arrayBuffer()))[0])throw Error('Not an image');
+    return flatTile(256);
+  }};
+  assert.equal((await loadTiles(alps,options)).delta,0);
+  assert.deepEqual(sent,['bad-image.dem.test','valid-image.dem.test']);
+  await loadTiles(alps,{...options,fetchImpl:async()=>{throw Error('offline');}});
+});
+
+test('A late tile success cannot undo a rate limit on another lane of the same host',async()=>{
+  const mirrors=['https://busy.dem.test/{z}/{x}/{y}.png','https://backup.dem.test/{z}/{x}/{y}.png'];
+  let busy=0;
+  const fetchImpl=async url=>{
+    if(url.startsWith('https://busy.')){
+      if(++busy===1)return new Response(null,{status:429,headers:{'Retry-After':'120'}});
+      await wait(5);
+    }else await wait(10);
+    return new Response(Uint8Array.of(1));
+  };
+  await loadTiles(alps,{rows:600,cols:600,maxZoom:10,mirrors,fetchImpl,decode:async()=>flatTile(256)});
+  assert.ok(busy>0 && busy<=4,'Only requests already in flight may reach the limited host, got '+busy);
+});
+
 test('Terrain tiles spread over equivalent mirrors within the per-host limit and fail over per tile',async()=>{
   const [primary,mirror]=['https://primary.dem.test/{z}/{x}/{y}.png','https://mirror.dem.test/{z}/{x}/{y}.png'];
   const active=new Map(),peak=new Map(),hits=new Map(),served=[];

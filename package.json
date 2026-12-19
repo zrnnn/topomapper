@@ -29,6 +29,7 @@
 		"@mapbox/vector-tile": "^3.0.0",
 		"@tarikjabiri/dxf": "2.10.0",
 		"earcut": "^3.2.3",
+		"fast-png": "8.0.0",
 		"fflate": "^0.8.3",
 		"manifold-3d": "^3.5.3",
 		"maplibre-gl": "^6.10.0",

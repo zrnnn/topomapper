@@ -1,3 +1,4 @@
+import { encode } from 'fast-png';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGeometry, simplifyPolyline } from '../src/lib/geometry.js';
@@ -139,20 +140,10 @@ test('A failed terrain batch starts no new downloads and emits no progress durin
 
 test('A terrain server returning an HTML error with HTTP 200 cannot poison the next download',async()=>{
   const url='https://terrain-cache.fixture/edge.png';
-  const previousFetch=globalThis.fetch,bitmap=Object.getOwnPropertyDescriptor(globalThis,'createImageBitmap');
   let calls=0;
-  try{
-    globalThis.fetch=async()=>{calls++;return new Response('<html>temporary gateway error</html>');};
-    globalThis.createImageBitmap=async blob=>{
-      assert.match(await blob.text(),/gateway error/);
-      throw new Error('Image decoding failed');
-    };
-    for(let i=0;i<2;i++)await assert.rejects(loadTiles(bounds,{maxZoom:0,rows:2,cols:2,tileUrl:()=>url}),/Image decoding failed/);
-    assert.equal(calls,2);
-  }finally{
-    globalThis.fetch=previousFetch;
-    if(bitmap)Object.defineProperty(globalThis,'createImageBitmap',bitmap);else delete globalThis.createImageBitmap;
-  }
+  const fetchImpl=async()=>{calls++;return new Response('<html>temporary gateway error</html>');};
+  for(let i=0;i<2;i++)await assert.rejects(loadTiles(bounds,{maxZoom:0,rows:2,cols:2,mirrors:[url],fetchImpl}),/Image decoding failed/);
+  assert.equal(calls,2);
 });
 
 test('A corrupted elevation patch triggers fallback while gradual high relief survives',async()=>{
@@ -165,32 +156,52 @@ test('A corrupted elevation patch triggers fallback while gradual high relief su
   assert.match(reports.join(' '),/Abrupt elevation jumps.*Looking for another/);
 });
 
+function pngTile(pixel,transparentCorner=false){
+  const data=new Uint8Array(256*256*pixel.length);
+  for(let i=0;i<data.length;i+=pixel.length)data.set(pixel,i);
+  if(transparentCorner)data[3]=0;
+  return encode({width:256,height:256,data,channels:pixel.length,depth:8});
+}
+
+test('Real RGB Terrarium bytes retain fractional elevations without browser canvas access',async()=>{
+  const bytes=pngTile([131,232,128]);
+  const result=await loadTerrain(bounds,{
+    primary:(area,options)=>loadTiles(area,{...options,maxZoom:0,mirrors:['https://rgb-terrain.test/earth.png'],fetchImpl:async()=>new Response(bytes)}),
+    secondary:null,fallback:null
+  });
+  assert.equal(result.min,1000.5);
+  assert.equal(result.max,1000.5);
+});
+
 test('A decoded tile with missing elevation pixels stays out of the cache so retry can recover',async()=>{
-  const fetch=globalThis.fetch;
-  const bitmap=Object.getOwnPropertyDescriptor(globalThis,'createImageBitmap');
-  const canvas=Object.getOwnPropertyDescriptor(globalThis,'OffscreenCanvas');
   let calls=0;
-  try{
-    globalThis.fetch=async()=>new Response(Uint8Array.of(++calls===1?0:255));
-    globalThis.createImageBitmap=async blob=>({width:256,height:256,alpha:new Uint8Array(await blob.arrayBuffer())[0],close(){}});
-    globalThis.OffscreenCanvas=class{
-      getContext(){
-        let image;
-        return {drawImage:bitmap=>{image=bitmap;},getImageData:()=>{
-          const data=new Uint8ClampedArray(256*256*4);
-          for(let i=0;i<data.length;i+=4)data.set([128,10,0,image.alpha],i);
-          return {data};
-        }};
-      }
-    };
-    const options={maxZoom:0,rows:3,cols:3,tileUrl:()=>'https://incomplete-terrain-cache.test/earth.png'};
-    await assert.rejects(loadTiles(bounds,options),/Terrain coverage is incomplete/);
-    assert.equal((await loadTiles(bounds,options)).min,10);
-    assert.equal((await loadTiles(bounds,options)).min,10);
-    assert.equal(calls,2);
-  }finally{
-    globalThis.fetch=fetch;
-    if(bitmap)Object.defineProperty(globalThis,'createImageBitmap',bitmap);else delete globalThis.createImageBitmap;
-    if(canvas)Object.defineProperty(globalThis,'OffscreenCanvas',canvas);else delete globalThis.OffscreenCanvas;
-  }
+  const options={maxZoom:0,rows:3,cols:3,mirrors:['https://incomplete-terrain-cache.test/earth.png'],
+    fetchImpl:async()=>new Response(pngTile([128,10,0,++calls===1?0:255]))};
+  await assert.rejects(loadTiles(bounds,options),/Terrain coverage is incomplete/);
+  assert.equal((await loadTiles(bounds,options)).min,10);
+  assert.equal((await loadTiles(bounds,options)).min,10);
+  assert.equal(calls,2);
+});
+
+test('A missing sample retries the tile on a mirror and ignores transparent pixels outside the selection',async()=>{
+  const mirrors=['https://partial-terrain.test/earth.png','https://complete-terrain.test/earth.png'];
+  const calls=[];
+  const options={maxZoom:0,mirrors,fetchImpl:async url=>{
+    calls.push(url);
+    return new Response(pngTile([128,15,0,url===mirrors[0]?254:255],true));
+  }};
+  assert.equal((await loadTiles(bounds,options)).min,15);
+  assert.equal((await loadTiles(bounds,options)).max,15);
+  assert.deepEqual(calls,mirrors);
+});
+
+test('The last pixel of a tile needs no sample from an unavailable neighboring tile at zero weight',async()=>{
+  const area={sw:{lat:1,lng:-1.5},ne:{lat:1.1,lng:-360/512}};
+  const calls=[];
+  const result=await loadTiles(area,{maxZoom:1,fetchTile:async(z,x,y)=>{
+    calls.push([z,x,y]);
+    return new Uint8Array(256*256*4).fill(255).map((v,i)=>[128,20,0,255][i%4]);
+  }});
+  assert.equal(result.min,20);
+  assert.deepEqual(calls,[[1,0,0]]);
 });

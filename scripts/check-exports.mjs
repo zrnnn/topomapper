@@ -863,9 +863,23 @@ try {
   let elevationMode='hold',releaseTile,markTileStarted;
   const heldTile=new Promise(resolve=>{releaseTile=resolve;});
   const tileStarted=new Promise(resolve=>{markTileStarted=resolve;});
+  let testedCanvasNoise=false;
   await interruptedContext.route('**/*',async route=>{
     const mirrorCheck=answerMirrorCheck(route);if(mirrorCheck)return mirrorCheck;
     const target=new URL(route.request().url());
+    if(target.origin===new URL(url).origin&&target.pathname.includes('/terrain.worker-')){
+      // Some browser privacy settings perturb even opaque image samples.
+      // The recovered elevation must come from the original PNG bytes.
+      const response=await route.fetch();
+      const noise=`const readCanvas=OffscreenCanvasRenderingContext2D.prototype.getImageData;
+        OffscreenCanvasRenderingContext2D.prototype.getImageData=function(...args){
+          const image=readCanvas.apply(this,args);
+          for(let i=3;i<image.data.length;i+=256)image.data[i]=254;
+          return image;
+        };\n`;
+      testedCanvasNoise=true;
+      return route.fulfill({response,body:noise+await response.text()});
+    }
     if(target.hostname==='3dmr.eu' && target.pathname==='/api/search/full')return route.fulfill({json:[]});
     if(target.origin===new URL(url).origin)return route.continue();
     if(target.pathname.includes('/terrarium/')||/mapterhorn|open-elevation/.test(target.hostname)){
@@ -909,6 +923,7 @@ try {
     await interrupted.locator('#preview3d canvas').waitFor({state:'visible'});
     assert.equal(await interrupted.locator('[data-workspace-step="preview"]').getAttribute('aria-current'),'step');
     assert.ok(await interrupted.locator('#generationError').isHidden());
+    assert.ok(testedCanvasNoise,'The terrain worker must be tested with altered canvas readback');
     assert.equal(await interrupted.evaluate(()=>window.mapOverlayJobs),0,'Terrain-only recovery must skip the overlay worker');
   }finally{releaseTile();await interruptedContext.close();}
   assert.deepEqual(errors,[]);
